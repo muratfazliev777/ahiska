@@ -1,0 +1,16 @@
+name: iOS probe
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['.github/workflows/ios-probe.yml']
+jobs:
+  probe:
+    runs-on: macos-latest
+    steps:
+      - name: Environment
+        run: |
+          echo "::notice title=xcodes::$(ls -d /Applications/Xcode*.app | tr '\n' ' ')"
+          echo "::notice title=selected::$(xcodebuild -version | tr '\n' ' ')"
+          echo "::notice title=sdks::$(xcodebuild -showsdks | grep -E 'iphoneos|iphonesimulator' | tr '\n' ' ')"
+          echo "::notice title=sims::$(xcrun simctl list devices available | grep -E 'iPhone' | head -12 | sed 's/(.*//' | tr '\n' ',')"
+          echo "::notice title=tools::$(which xcodegen xcbeautify brew gh | tr '\n' ' ') macos $(sw_vers -productVersion)"
