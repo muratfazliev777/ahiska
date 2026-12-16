@@ -1,0 +1,102 @@
+name: LiquidFinance
+options:
+  bundleIdPrefix: app.liquidfinance
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: ru
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: ""
+    DEVELOPMENT_TEAM: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    SWIFT_EMIT_LOC_STRINGS: "NO"
+targets:
+  LiquidFinance:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Shared
+    entitlements:
+      path: App/LiquidFinance.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.app.liquidfinance.shared
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Финансы
+        CFBundleDevelopmentRegion: ru
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIUserInterfaceStyle: Automatic
+        NSFaceIDUsageDescription: Face ID защищает ваши финансовые данные
+        LFAppGroup: group.app.liquidfinance.shared
+        ITSAppUsesNonExemptEncryption: false
+        CFBundleURLTypes:
+          - CFBundleURLName: app.liquidfinance.ios
+            CFBundleURLSchemes:
+              - liquidfinance
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.liquidfinance.ios
+        PRODUCT_NAME: LiquidFinance
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    dependencies:
+      - target: LiquidFinanceWidget
+        embed: true
+  LiquidFinanceWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widget
+      - Shared
+    entitlements:
+      path: Widget/LiquidFinanceWidget.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.app.liquidfinance.shared
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Финансы
+        LFAppGroup: group.app.liquidfinance.shared
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.liquidfinance.ios.widget
+        PRODUCT_NAME: LiquidFinanceWidget
+        SKIP_INSTALL: "YES"
+  LiquidFinanceTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+    dependencies:
+      - target: LiquidFinance
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: app.liquidfinance.ios.tests
+schemes:
+  LiquidFinance:
+    build:
+      targets:
+        LiquidFinance: all
+        LiquidFinanceTests: [test]
+    test:
+      config: Debug
+      targets:
+        - LiquidFinanceTests
