@@ -193,6 +193,10 @@ struct FinanceData: Codable {
     var snapshots: [String: Double]
     var inbox: Inbox?
 
+    enum CodingKeys: String, CodingKey {
+        case schema, settings, accounts, categories, transactions, debts, assets, goals, rules, snapshots, inbox
+    }
+
     init(settings: AppSettings, accounts: [Account], categories: [Category]) {
         self.settings = settings
         self.accounts = accounts
