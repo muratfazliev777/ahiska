@@ -34,6 +34,7 @@ targets:
         CFBundleDisplayName: Финансы
         CFBundleDevelopmentRegion: ru
         LSRequiresIPhoneOS: true
+        UIRequiresFullScreen: true
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

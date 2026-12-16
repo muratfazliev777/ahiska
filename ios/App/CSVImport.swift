@@ -56,6 +56,7 @@ enum CSVImport {
     }
 
     @MainActor
+    @MainActor
     static func transactions(_ rows: [[String]], accountId: String, store: Store) throws -> [Tx] {
         func find(_ h: [String], _ p: String) -> Int? { h.firstIndex { $0.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil } }
         var hi = 0
