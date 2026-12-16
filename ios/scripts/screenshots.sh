@@ -2,11 +2,7 @@
 # Снимки экрана демо-данных на симуляторе iPhone 17 Pro Max
 set -e
 APP="$1"; OUT="$2"; mkdir -p "$OUT"
-UDID=$(xcrun simctl list devices available -j | python3 -c '
-import json,sys
-d=json.load(sys.stdin)["devices"]
-c=[x for rt,v in sorted(d.items()) if "iOS" in rt for x in v if x["name"]=="iPhone 17 Pro Max"]
-print(c[-1]["udid"])')
+UDID="$SIM_UDID"
 echo "Simulator $UDID"
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b

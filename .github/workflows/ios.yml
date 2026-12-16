@@ -20,8 +20,6 @@ jobs:
     defaults:
       run:
         working-directory: ios
-    env:
-      DEST: "platform=iOS Simulator,name=iPhone 17 Pro Max"
     steps:
       - uses: actions/checkout@v4
 
@@ -31,6 +29,21 @@ jobs:
           [ -n "$XC" ] && sudo xcode-select -s "$XC"
           xcodebuild -version
           echo "::notice title=Xcode::$(xcodebuild -version | tr '\n' ' ')"
+
+      - name: Simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)["devices"]
+          ios=[(rt,x) for rt,v in d.items() if "iOS" in rt for x in v]
+          key=lambda p: [int(n) for n in p[0].split("iOS-")[-1].split("-") if n.isdigit()]
+          ios.sort(key=key)
+          pick=[p for p in ios if p[1]["name"]=="iPhone 17 Pro Max"] or [p for p in ios if "iPhone" in p[1]["name"]]
+          print(pick[-1][1]["udid"])
+          print(pick[-1][0], pick[-1][1]["name"], file=sys.stderr)')
+          echo "DEST=platform=iOS Simulator,id=$UDID" >> "$GITHUB_ENV"
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          echo "::notice title=Simulator::$UDID"
 
       - name: Generate project
         run: |
