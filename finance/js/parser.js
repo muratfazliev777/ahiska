@@ -254,3 +254,61 @@ export function merchantKey(merchant) {
     .slice(0, 2)
     .join(' ');
 }
+
+// --- Свободная запись: «350 кофе», «такси 420», «+5000 зарплата», «12к аренда», «вчера 900 аптека» ------
+const QUICK_INCOME = /(^|\s)\+\s?\d|(?<![а-яёa-z])(доход|зарплат|зп(?![а-яё])|аванс|преми[яюи]|кэшб|кешб|возврат|получил|пришл[ои]|подработк|дивиденд|salary|income|refund|cashback)/i;
+const BANK_TEXT = /(баланс|остаток|доступно|покупка|списание|зачислен|перевод\s+от|перевел|balance|purchase|spent|\*\s?\d{4}|\|)/i;
+
+export function parseQuick(text, opts = {}) {
+  const base = opts.baseCurrency || 'RUB';
+  const raw = String(text || '').trim();
+  if (!raw || raw.startsWith('/')) return null;
+  let s = raw;
+  let daysAgo = 0;
+  const day = s.match(/(?<![а-яё])(позавчера|вчера|сегодня)(?![а-яё])/i);
+  if (day) {
+    daysAgo = { позавчера: 2, вчера: 1 }[day[1].toLowerCase()] || 0;
+    s = s.replace(day[0], ' ');
+  }
+  const NUM = `(?:\\d{1,3}(?:[ \\u00a0\\u202f]\\d{3})+|\\d+)(?:[.,]\\d{1,2})?(?![\\d%])`;
+  const re = new RegExp(`(?<![\\d.,a-zа-яё])(${CUR_RE_SRC})?\\s?(${NUM})\\s?((?:тыс(?:яч[аи]?)?\\.?|к|k|млн)(?![a-zа-яё]))?\\s?(${CUR_RE_SRC})?`, 'giu');
+  const found = [...s.matchAll(re)]
+    .map((m) => ({ m, value: parseNumber(m[2]) * (!m[3] ? 1 : /^млн/i.test(m[3]) ? 1e6 : 1e3), cur: m[1] || m[4], start: m.index, end: m.index + m[0].length }))
+    .filter((x) => x.value > 0);
+  if (!found.length) return null;
+  const bare = s.trim();
+  const off = s.length - s.trimStart().length;
+  // сумма: с валютой → в начале → в конце → самая большая
+  const a =
+    found.find((x) => x.cur) ||
+    found.find((x) => /^[+\-−\s]*$/.test(s.slice(off, x.start))) ||
+    found.find((x) => x.end >= off + bare.length) ||
+    found.sort((x, y) => y.value - x.value)[0];
+  let what = (s.slice(0, a.start) + ' ' + s.slice(a.end))
+    .replace(/(^|\s)[+\-−=]+(?=\s|$)/g, ' ')
+    .replace(/(^|\s)(?:на|за|в|для)(?=\s)/i, ' ')
+    .replace(/^\s*(?:доход|расход|потратил[аи]?|купил[аи]?|заплатил[аи]?)(?![а-яё])\s*(?:на|за)?/i, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s.,;:\-–—]+|[\s.,;:\-–—]+$/g, '')
+    .slice(0, 48);
+  if (what) what = what[0].toUpperCase() + what.slice(1);
+  return {
+    type: QUICK_INCOME.test(raw) ? 'income' : 'expense',
+    amount: round2(a.value),
+    currency: currencyCode(a.cur, base),
+    merchant: what,
+    card: null,
+    cardName: '',
+    balance: null,
+    raw,
+    source: 'quick',
+    daysAgo,
+  };
+}
+
+/** Любой текст: сначала похожее на банковское сообщение, затем свободная запись. */
+export function parseAny(text, opts = {}) {
+  const t = String(text || '').trim();
+  if (BANK_TEXT.test(t)) return parseNotification(t, opts) || parseQuick(t, opts);
+  return parseQuick(t, opts) || parseNotification(t, opts);
+}

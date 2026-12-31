@@ -6,6 +6,10 @@ export const ym = (d) => {
   const x = new Date(d);
   return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`;
 };
+const localDay = (d) => {
+  const x = new Date(d);
+  return `${ym(x)}-${String(x.getDate()).padStart(2, '0')}`;
+};
 export const addMonths = (key, n) => {
   const [y, m] = key.split('-').map(Number);
   const d = new Date(y, m - 1 + n, 1);
@@ -231,7 +235,7 @@ export function buildInsights(data, fmt) {
   }
 
   // 9. Долги
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDay(new Date());
   const debts = alive(data.debts).filter((d) => !d.closed);
   const overdueMine = debts.filter((d) => d.direction === 'i_owe' && d.due && d.due < today);
   const overdueTheirs = debts.filter((d) => d.direction === 'owed_to_me' && d.due && d.due < today);
@@ -340,7 +344,7 @@ export function buildReport(data, fmt) {
   lines.push('\n## Операции за 90 дней (дата;тип;сумма;валюта;категория;продавец;заметка)');
   const since = Date.now() - 90 * 864e5;
   for (const t of data.transactions.filter((t) => !t.deleted && new Date(t.date).getTime() >= since).sort((a, b) => new Date(a.date) - new Date(b.date)))
-    lines.push([t.date.slice(0, 10), t.type, t.amount, t.currency, cats[t.categoryId] || '', (t.merchant || '').replace(/;/g, ','), (t.note || '').replace(/;/g, ',')].join(';'));
+    lines.push([localDay(t.date), t.type, t.amount, t.currency, cats[t.categoryId] || '', (t.merchant || '').replace(/;/g, ','), (t.note || '').replace(/;/g, ',')].join(';'));
   lines.push('\nПроанализируй мои финансы: на что уходит больше всего, где можно сэкономить, как увеличить доход и капитал. Дай конкретный план на 3 месяца.');
   return lines.join('\n');
 }

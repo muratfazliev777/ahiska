@@ -84,6 +84,8 @@ export function defaultData(baseCurrency = 'RUB') {
 
 // --- IndexedDB key-value ---------------------------------------------------
 const DB_NAME = 'liquid-finance';
+let ns = ''; // в Telegram у каждого аккаунта на устройстве свои данные
+export const setNamespace = (v) => (ns = v);
 let dbp;
 function db() {
   if (!dbp) {
@@ -97,6 +99,7 @@ function db() {
   return dbp;
 }
 export async function kvGet(key) {
+  key = ns + key;
   try {
     const d = await db();
     return await new Promise((res, rej) => {
@@ -110,6 +113,7 @@ export async function kvGet(key) {
   }
 }
 export async function kvSet(key, value) {
+  key = ns + key;
   try {
     const d = await db();
     await new Promise((res, rej) => {
@@ -151,8 +155,9 @@ export const store = {
   replace(d) {
     this.data = migrate(d);
     this.dirty = true;
-    this.persist();
+    const saved = this.persist();
     listeners.forEach((l) => l(this.data));
+    return saved;
   },
   notify() {
     listeners.forEach((l) => l(this.data));

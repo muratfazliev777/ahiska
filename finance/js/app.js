@@ -1,12 +1,19 @@
-import { store, uid, nowISO, alive, upsert, softDelete, accountBalance, totals, debtLeft, toBase, rate, ASSET_TYPES, defaultData, kvSet } from './store.js';
-import { parseNotification, guessCategory, merchantKey, CURRENCY_SYMBOL } from './parser.js';
+import { store, uid, nowISO, alive, upsert, softDelete, accountBalance, totals, debtLeft, toBase, rate, ASSET_TYPES, defaultData, kvGet, kvSet, mergeData, setNamespace } from './store.js';
+import { parseAny, parseNotification, guessCategory, merchantKey, CURRENCY_SYMBOL } from './parser.js';
 import { donut, bars, line, ring } from './charts.js';
 import { ym, addMonths, monthName, monthShort, monthStats, monthStatsUpTo, rangeStats, lastMonths, dailyCumulative, forecast, detectSubscriptions, buildInsights, buildReport, projectCapital, flowTx } from './insights.js';
 import { getSyncConfig, setSyncConfig, syncNow, testConnection } from './sync.js';
 import { parseCSV, csvToTransactions } from './csv.js';
 import { demoData } from './demo.js';
+import * as TG from './telegram.js';
+import * as Bot from './bot.js';
+import { createCloud } from './cloud.js';
 
 let D = null;
+const APP = 'AuraFinance';
+let cloud = null; // облако Telegram (только внутри Telegram)
+let kv = null;
+let bot = null; // подключённый личный бот
 const ui = { tab: 'home', month: ym(new Date()), txFilter: 'all', search: '', anPeriod: 'month', debtTab: 'owed_to_me', calc: null, catFilter: null };
 const segPos = {};
 const $ = (s, r = document) => r.querySelector(s);
@@ -82,8 +89,10 @@ function findAccount(data, p) {
   return accs.find((a) => a.id === data.settings.defaultAccountId) || accs.find((a) => a.type === 'card') || accs[0];
 }
 export function txFromText(data, text, hint, date) {
-  const p = parseNotification(text, { baseCurrency: data.settings.baseCurrency, hint });
+  const opts = { baseCurrency: data.settings.baseCurrency, hint };
+  const p = hint === 'wallet' ? parseNotification(text, opts) : parseAny(text, opts);
   if (!p) return null;
+  if (p.daysAgo) date = new Date(new Date(date || Date.now()).getTime() - p.daysAgo * 864e5).toISOString();
   const a = findAccount(data, p);
   return {
     id: uid(),
@@ -103,8 +112,9 @@ export function txFromText(data, text, hint, date) {
   };
 }
 function isDuplicate(data, tx) {
+  if (tx.source === 'quick') return false; // два кофе подряд — это два кофе
   const t0 = new Date(tx.date).getTime();
-  return data.transactions.some((t) => !t.deleted && t.type === tx.type && Math.abs(t.amount - tx.amount) < 0.01 && Math.abs(new Date(t.date).getTime() - t0) < 20 * 6e4 && (t.auto || t.source !== 'manual'));
+  return data.transactions.some((t) => !t.deleted && t.type === tx.type && Math.abs(t.amount - tx.amount) < 0.01 && Math.abs(new Date(t.date).getTime() - t0) < 20 * 6e4 && (t.auto || t.source !== 'manual') && t.source !== 'quick');
 }
 async function processInbox(data, items) {
   let added = 0;
@@ -141,10 +151,125 @@ function setSyncState(s, title = '') {
 function scheduleSync() {
   clearTimeout(syncTimer);
   syncTimer = setTimeout(doSync, 3500);
+  if (cloud) {
+    clearTimeout(cloudTimer);
+    cloudTimer = setTimeout(cloudSync, 700);
+  }
 }
+
+// ---------- облако Telegram --------------------------------------------------
+let cloudTimer = null;
+let cloudBusy = null;
+let cloudAgain = false;
+async function adopt(data) {
+  const same = (data.epoch || '') === (store.data.epoch || '');
+  store.data = same ? { ...mergeData(store.data, data), epoch: data.epoch } : data;
+  D = store.data;
+  await store.persist();
+}
+function cloudSync() {
+  if (!cloud || !D.settings.onboarded) return Promise.resolve();
+  cloudAgain = true;
+  cloudBusy ||= (async () => {
+    setSyncState('busy');
+    try {
+      while (cloudAgain) {
+        cloudAgain = false;
+        const r = await cloud.sync(structuredClone(store.data));
+        if (r.empty) {
+          // данные стёрли на другом устройстве
+          await kvSet('data', null);
+          return location.reload();
+        }
+        if (r.changed) {
+          await adopt(r.data);
+          render(true);
+        }
+      }
+      ui.cloudAt = Date.now();
+      setSyncState('ok', 'Сохранено в Telegram');
+    } catch (e) {
+      console.warn('cloud', e);
+      setSyncState('err', e.message);
+      clearTimeout(cloudTimer);
+      cloudTimer = setTimeout(cloudSync, 20000);
+    } finally {
+      cloudBusy = null;
+    }
+  })();
+  return cloudBusy;
+}
+
+// ---------- личный бот: сообщения и команды iPhone ------------------------------
+const appUrl = () => location.origin + location.pathname.replace(/index\.html$/, '');
+async function saveBot(cfg) {
+  bot = cfg;
+  await kvSet('bot', cfg);
+  if (!kv) return;
+  if (cfg) await kv.set('bot', JSON.stringify(cfg));
+  else await kv.remove(['bot']);
+}
+async function loadBot() {
+  const local = (await kvGet('bot')) || null;
+  let remote = null;
+  try {
+    const t = await kv?.get('bot');
+    if (t) remote = JSON.parse(t);
+    else if (t === '' && local) return (bot = null), kvSet('bot', null);
+  } catch (e) {
+    console.warn('bot', e);
+  }
+  // между устройствами берём самую свежую отметку «прочитано»
+  const best = remote && local && remote.token === local.token ? { ...remote, last: Math.max(remote.last, local.last), offset: Math.max(remote.offset, local.offset) } : remote || local;
+  bot = best;
+}
+let botBusy = false;
+async function checkBot({ manual = false } = {}) {
+  if (!bot || botBusy || !D.settings.onboarded) return;
+  botBusy = true;
+  try {
+    const { items, cfg } = await Bot.collect(bot, appUrl(), { probe: manual });
+    const results = [];
+    const add = [];
+    const failed = [];
+    for (const it of items) {
+      const lines = it.from === 'me' && !/баланс|остаток|доступно|balance/i.test(it.text) ? it.text.split('\n').map((x) => x.trim()).filter(Boolean) : [it.text];
+      const sums = [];
+      lines.forEach((line, i) => {
+        const id = `tg${it.id}${i ? '_' + i : ''}`;
+        const old = D.transactions.find((t) => t.id === id);
+        const tx = old || txFromText(D, line, line.startsWith('wallet|') ? 'wallet' : 'sms', it.date);
+        if (!tx) return;
+        tx.id = id;
+        if (!old && !isDuplicate({ transactions: [...D.transactions, ...add] }, tx)) add.push(tx);
+        const c = cat(tx.categoryId);
+        sums.push(`${tx.type === 'income' ? '+' : '−'}${fmt(tx.amount, tx.currency)} · ${c.icon} ${c.name}${tx.merchant ? ' · ' + tx.merchant : ''}`);
+      });
+      if (!sums.length && it.from === 'bot') failed.push({ id: `tg${it.id}`, text: it.text.slice(0, 500), date: it.date });
+      results.push({ ...it, ok: sums.length > 0, summary: sums.join('\n') });
+    }
+    if (add.length || failed.length) {
+      await store.mutate((d) => {
+        d.transactions.push(...add);
+        d.inbox.failed = [...(d.inbox.failed || []).filter((f) => !failed.some((x) => x.id === f.id)), ...failed];
+      });
+    }
+    await saveBot(cfg);
+    if (add.length) toast(`⚡️ Записано из Telegram: ${add.length}`);
+    else if (manual) toast(items.length ? 'Новых операций нет' : '✓ Бот на связи, новых сообщений нет');
+    Bot.acknowledge(cfg, results);
+  } catch (e) {
+    console.warn('bot', e);
+    if (manual) toast('✕ ' + e.message, 4000);
+  } finally {
+    botBusy = false;
+  }
+}
+
 async function doSync(manual = false) {
   const cfg = await getSyncConfig();
   if (!cfg.enabled) {
+    if (cloud) return void (manual && cloudSync().then(() => toast(ui.syncState === 'ok' ? '✓ Сохранено в Telegram' : '✕ Нет связи с облаком')));
     setSyncState('');
     if (manual) toast('Синхронизация выключена — включите в настройках');
     return;
@@ -157,7 +282,6 @@ async function doSync(manual = false) {
     const r = await syncNow(JSON.parse(before), processInbox);
     if (!r.skipped) {
       // учитываем изменения, сделанные пока шла синхронизация
-      const { mergeData } = await import('./store.js');
       const merged = mergeData(store.data, r.merged);
       store.data = merged;
       await store.persist();
@@ -255,6 +379,7 @@ function vHome() {
     <button class="icon-btn glass press" data-act="settings" aria-label="Настройки"><i id="syncdot" class="sync-dot"></i>${I.gear}</button>
   </div>
 
+  ${D.settings.demo ? `<section class="glass card tint-accent"><div class="row-flex"><div style="font-size:22px">🧪</div><div class="grow"><b>Это демо-данные</b><div class="small muted">Посмотрели? Начните свой учёт.</div></div><button class="btn sm primary" data-act="demo-end">Начать</button></div></section>` : ''}
   <section class="glass hero press" data-act="tab" data-v="capital">
     <div class="hero-shine"></div>
     <div class="label">Чистый капитал</div>
@@ -268,6 +393,7 @@ function vHome() {
     </div>
   </section>
 
+  ${TG.tg() && !D.settings.demo && !D.settings.widgetSeen ? `<section class="glass card press" data-act="widget-guide"><div class="row-flex"><div style="font-size:22px">⚡️</div><div class="grow"><b>Запись в одно касание</b><div class="small muted">Поставьте виджет или кнопку iPhone</div></div><span class="faint">›</span></div></section>` : ''}
   ${failed ? `<section class="glass card tint-red press" data-act="failed"><div class="row-flex"><div style="font-size:22px">📨</div><div class="grow"><b>Не распознано уведомлений: ${failed}</b><div class="small muted">Нажмите, чтобы разобрать вручную</div></div><span class="faint">›</span></div></section>` : ''}
 
   <section class="glass card">
@@ -316,7 +442,7 @@ function vHome() {
 
   <section class="glass card">
     <div class="card-title"><span>Последние операции</span><button class="link" data-act="tab" data-v="tx">Все ›</button></div>
-    <div class="list">${recent.length ? recent.map(txRow).join('') : emptyHTML('🧾', 'Пока нет операций', 'Нажмите «＋» или настройте автоимпорт из SMS')}</div>
+    <div class="list">${recent.length ? recent.map(txRow).join('') : emptyHTML('🧾', 'Пока нет операций', 'Нажмите «＋», чтобы записать первую трату')}</div>
   </section>`;
 }
 
@@ -351,7 +477,7 @@ function txRow(t) {
       sign = '+';
     }
   }
-  const src = { sms: '✉️', wallet: '', quick: '⚡️', import: '⬇︎' }[t.source];
+  const src = { sms: '✉️', wallet: '💳', quick: '⚡️', import: '⬇︎' }[t.source];
   return `<div class="tx press" data-act="edit-tx" data-id="${t.id}">
     <div class="bubble" style="background:${hexA(color, 0.22)}">${icon}${src ? `<span class="src">${src}</span>` : ''}</div>
     <div class="grow"><div class="ttl ellipsis">${title}</div><div class="sub ellipsis">${sub}${t.excluded ? ' · не в аналитике' : ''}</div></div>
@@ -372,7 +498,7 @@ function txListHTML() {
   const list = filteredTx();
   if (!list.length) return emptyHTML('🔍', 'Ничего не найдено', 'Попробуйте другой месяц или фильтр');
   const groups = {};
-  for (const t of list) (groups[t.date.slice(0, 10)] ||= []).push(t);
+  for (const t of list) (groups[toLocalInput(t.date).slice(0, 10)] ||= []).push(t);
   return Object.entries(groups)
     .map(([day, arr]) => {
       const exp = arr.filter((t) => t.type === 'expense' && !t.excluded).reduce((s, t) => s + toBase(D, t.amount, t.currency), 0);
@@ -609,15 +735,32 @@ function vCapital() {
 }
 
 // ===== Шторки ======================================================================
-function openSheet(html, { full = false, onMount } = {}) {
+const layers = []; // открытые шторки и диалоги — для кнопки «Назад»
+const updateBack = () => TG.showBack(layers.length > 0 || ui.tab !== 'home');
+function goBack() {
+  if (layers.length) layers[layers.length - 1]();
+  else if (ui.tab !== 'home') switchTab('home');
+}
+function closeAll() {
+  layers.length = 0;
+  $$('.sheet-wrap').forEach((w) => w.remove());
+  document.body.style.overflow = '';
+  updateBack();
+}
+function openSheet(html, { full = false, locked = false, onMount } = {}) {
   const wrap = document.createElement('div');
   wrap.className = 'sheet-wrap';
-  wrap.innerHTML = `<div class="sheet-dim"></div><div class="sheet ${full ? 'full' : ''}"><div class="grab"></div>${html}</div>`;
+  wrap.innerHTML = `<div class="sheet-dim"></div><div class="sheet ${full ? 'full' : ''}">${locked ? '' : '<div class="grab"></div>'}${html}</div>`;
   document.body.appendChild(wrap);
   document.body.style.overflow = 'hidden';
   const sheet = $('.sheet', wrap);
-  const close = () => {
+  const close = (force) => {
+    if (locked && force !== true) return;
     if (wrap.classList.contains('closing')) return;
+    const li = layers.indexOf(close);
+    if (li >= 0) layers.splice(li, 1);
+    updateBack();
+    document.activeElement?.blur?.();
     wrap.classList.add('closing');
     sheet.classList.add('closing');
     setTimeout(() => {
@@ -625,14 +768,15 @@ function openSheet(html, { full = false, onMount } = {}) {
       if (!$('.sheet-wrap')) document.body.style.overflow = '';
     }, 300);
   };
-  $('.sheet-dim', wrap).onclick = close;
+  $('.sheet-dim', wrap).onclick = () => close();
+  sheet.addEventListener('scroll', () => sheet.classList.toggle('scrolled', sheet.scrollTop > 12), { passive: true });
   wrap.addEventListener('click', (e) => {
     if (e.target.closest('[data-close]')) close();
   });
   // свайп вниз для закрытия
   let y0 = null, dy = 0;
   sheet.addEventListener('touchstart', (e) => {
-    if (sheet.scrollTop > 0 || e.target.closest('input,textarea,select,.hscroll,.chips')) return;
+    if (locked || sheet.scrollTop > 0 || e.target.closest('input,textarea,select,.hscroll,.chips')) return;
     y0 = e.touches[0].clientY;
     dy = 0;
   }, { passive: true });
@@ -649,9 +793,54 @@ function openSheet(html, { full = false, onMount } = {}) {
     else sheet.style.transform = '';
     y0 = null;
   });
+  if (!locked) layers.push(close);
+  updateBack();
   onMount?.(sheet, close);
   layoutSegs(sheet);
   return { el: sheet, close };
+}
+/** Диалог подтверждения в стиле приложения. */
+function ask(title, { text = '', ok = 'Да', danger = false } = {}) {
+  TG.haptic('warning');
+  return new Promise((res) => {
+    const w = document.createElement('div');
+    w.className = 'dialog-wrap';
+    w.innerHTML = `<div class="sheet-dim"></div><div class="dialog glass" role="alertdialog"><b>${esc(title)}</b>${text ? `<p>${esc(text)}</p>` : ''}<div class="btns"><button class="btn" data-r="0">Отмена</button><button class="btn ${danger ? 'danger-fill' : 'primary'}" data-r="1">${esc(ok)}</button></div></div>`;
+    document.body.appendChild(w);
+    const done = (v) => {
+      const i = layers.indexOf(cancel);
+      if (i < 0) return;
+      layers.splice(i, 1);
+      updateBack();
+      w.classList.add('closing');
+      setTimeout(() => w.remove(), 220);
+      res(v);
+    };
+    const cancel = () => done(false);
+    layers.push(cancel);
+    updateBack();
+    w.onclick = (e) => {
+      const b = e.target.closest('[data-r]');
+      if (b) done(b.dataset.r === '1');
+      else if (e.target.classList.contains('sheet-dim')) cancel();
+    };
+  });
+}
+async function copyText(v, okMsg = '✓ Скопировано') {
+  try {
+    await navigator.clipboard.writeText(v);
+  } catch {
+    const t = document.createElement('textarea');
+    t.value = v;
+    t.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+    document.body.appendChild(t);
+    t.select();
+    t.setSelectionRange(0, v.length);
+    const ok = document.execCommand('copy');
+    t.remove();
+    if (!ok) return toast('✕ Не удалось скопировать — выделите текст вручную');
+  }
+  toast(okMsg);
 }
 const sheetHead = (title) => `<div class="sheet-h"><h2>${title}</h2><button class="x" data-close type="button">✕</button></div>`;
 const curOptions = (sel) => CURRENCIES.map((c) => `<option value="${c}" ${c === sel ? 'selected' : ''}>${CURRENCY_SYMBOL[c] || ''} ${c}</option>`).join('');
@@ -661,15 +850,21 @@ const num = (v) => {
   return isFinite(n) ? n : 0;
 };
 
-function toast(msg, ms = 2400) {
+function toast(msg, ms = 2400, action = null) {
+  $$('.toast').forEach((x) => x.remove());
+  if (/^✓|^⚡/.test(msg)) TG.haptic('success');
+  else if (/^✕|^Ошибка/.test(msg)) TG.haptic('error');
   const t = document.createElement('div');
   t.className = 'toast glass';
-  t.textContent = msg;
+  t.setAttribute('role', 'status');
+  t.innerHTML = `<span>${esc(msg)}</span>${action ? `<button>${esc(action.label)}</button>` : ''}`;
   document.body.appendChild(t);
-  setTimeout(() => {
+  const hide = () => {
     t.classList.add('out');
     setTimeout(() => t.remove(), 400);
-  }, ms);
+  };
+  if (action) $('button', t).onclick = () => (hide(), action.fn());
+  setTimeout(hide, ms);
 }
 
 // ----- операция ------------------------------------------------------------------
@@ -757,7 +952,7 @@ function txForm(t = null, preset = {}) {
         toast(isNew ? '✓ Добавлено' : '✓ Сохранено');
       };
       $('#del', el)?.addEventListener('click', async () => {
-        if (!confirm('Удалить операцию?')) return;
+        if (!(await ask('Удалить операцию?', { ok: 'Удалить', danger: true }))) return;
         await store.mutate((d) => softDelete(d.transactions, st.id));
         close();
       });
@@ -775,11 +970,351 @@ function learnRule(d, t) {
   } else if (guess !== t.categoryId) upsert(d.rules, { id: uid(), pattern: k, categoryId: t.categoryId });
 }
 
+// ----- быстрая запись ------------------------------------------------------------
+// Свой цифровой блок: системная клавиатура не выезжает, и запись занимает 2–3 касания.
+function catsByUse(type) {
+  const since = Date.now() - 120 * 864e5;
+  const n = {};
+  for (const t of D.transactions) if (!t.deleted && t.type === type && new Date(t.date) > since) n[t.categoryId] = (n[t.categoryId] || 0) + 1;
+  return alive(D.categories).filter((c) => c.kind === type).map((c, i) => [c, i]).sort(([a, i], [b, j]) => (n[b.id] || 0) - (n[a.id] || 0) || i - j).map(([c]) => c);
+}
+function quickSheet(preset = {}, { external = false } = {}) {
+  const accs = alive(D.accounts).filter((a) => !a.archived);
+  const st = {
+    type: preset.type || 'expense',
+    str: String(preset.amount || '').replace('.', ','),
+    categoryId: D.categories.some((c) => c.id === preset.categoryId && !c.deleted) ? preset.categoryId : null,
+    accountId: accs.find((a) => a.id === D.settings.defaultAccountId)?.id || accs[0]?.id,
+    day: 0,
+    all: false,
+  };
+  if (st.categoryId) st.type = cat(st.categoryId).kind;
+  let guessed = null;
+  const amount = () => num(st.str);
+  const cur = () => acc(st.accountId)?.currency || base();
+  const pretty = () => {
+    const [i, f] = st.str.split(',');
+    return (i || '0').replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + (f !== undefined ? ',' + f : '');
+  };
+  const chosen = () => st.categoryId || guessed;
+  const catsHTML = () => {
+    const list = catsByUse(st.type);
+    const lead = list.slice(0, st.all ? 99 : 7);
+    const sel = list.find((c) => c.id === chosen());
+    if (sel && !lead.includes(sel)) lead[lead.length - 1] = sel;
+    return (
+      lead.map((c) => `<button type="button" class="cat ${chosen() === c.id ? 'on' : ''}" data-qc="${c.id}" style="--c:${c.color}"><span class="e" style="background:${hexA(c.color, 0.2)}">${c.icon}</span><span class="n">${esc(c.name)}</span></button>`).join('') +
+      (list.length > 8 && !st.all ? '<button type="button" class="cat" data-qall><span class="e" style="background:var(--field)">⋯</span><span class="n">Все</span></button>' : '')
+    );
+  };
+  const key = (k, label = k, aria = '') => `<button type="button" class="key" data-k="${k}" ${aria ? `aria-label="${aria}"` : ''}>${label}</button>`;
+  openSheet(`
+    <div class="q-top">${seg('qtype', [['expense', 'Расход'], ['income', 'Доход']], st.type, 'x')}<button class="x" data-close type="button" aria-label="Закрыть">✕</button></div>
+    <div class="q-amount num" id="qa" aria-live="polite"></div>
+    <div class="q-meta">
+      <button type="button" class="chip" id="qday">Сегодня</button>
+      ${accs.length > 1 ? `<label class="chip q-acc"><span id="qaccn"></span><select id="qacc" aria-label="Счёт">${accOptions(st.accountId)}</select></label>` : ''}
+      <button type="button" class="chip" id="qmore">Подробнее</button>
+    </div>
+    <input class="input q-note" id="qnote" placeholder="На что? Например: кофе" autocomplete="off" enterkeyhint="done" value="${esc(preset.merchant || '')}">
+    <div class="catgrid q-cats" id="qcats"></div>
+    <div class="keypad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => key(n)).join('')}${key(',')}${key(0)}${key('del', '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5h11a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H9l-6-7z"/><path d="m12 9.5 5 5m0-5-5 5"/></svg>', 'Стереть')}</div>
+    <button class="btn primary block" id="qsave" type="button"></button>`, {
+    onMount(el, close) {
+      el.classList.add('quick');
+      const paint = (cats = true) => {
+        const a = amount();
+        $('#qa', el).innerHTML = `<span class="${st.str ? '' : 'faint'}">${pretty()}</span><span class="c">${CURRENCY_SYMBOL[cur()] || cur()}</span>`;
+        $('#qa', el).classList.toggle('long', pretty().length > 8);
+        $('#qday', el).textContent = ['Сегодня', 'Вчера', 'Позавчера'][st.day];
+        $('#qday', el).classList.toggle('on', st.day > 0);
+        if ($('#qaccn', el)) $('#qaccn', el).textContent = acc(st.accountId)?.name || '';
+        $('#qnote', el).placeholder = st.type === 'income' ? 'От кого? Например: зарплата' : 'На что? Например: кофе';
+        if (cats) $('#qcats', el).innerHTML = catsHTML();
+        const c = chosen() && cat(chosen());
+        const b = $('#qsave', el);
+        b.disabled = !(a > 0);
+        b.textContent = a > 0 ? (c ? `Записать · ${c.name}` : 'Записать') : 'Введите сумму';
+      };
+      const save = async () => {
+        const a = amount();
+        if (!(a > 0)) return;
+        const merchant = $('#qnote', el).value.trim();
+        const date = new Date(Date.now() - st.day * 864e5).toISOString();
+        const tx = { id: uid(), type: st.type, amount: a, currency: cur(), accountId: st.accountId, categoryId: chosen() || (st.type === 'income' ? 'income_other' : 'other'), date, merchant, note: '', source: external ? 'quick' : 'manual' };
+        await store.mutate((d) => {
+          upsert(d.transactions, tx);
+          if (st.categoryId) learnRule(d, tx);
+        });
+        const undo = () => store.mutate((d) => softDelete(d.transactions, tx.id));
+        const text = `${tx.type === 'income' ? '+' : '−'}${fmt(tx.amount, tx.currency)} · ${cat(tx.categoryId).name}`;
+        close();
+        if (external && D.settings.quickClose !== false) savedScreen(tx, undo);
+        else toast('✓ ' + text, 4000, { label: 'Отменить', fn: undo });
+      };
+      const press = (k) => {
+        TG.haptic('light');
+        if (k === 'del') st.str = st.str.slice(0, -1);
+        else if (k === ',') {
+          if (!st.str.includes(',')) st.str = (st.str || '0') + ',';
+        } else {
+          const [i, f] = st.str.split(',');
+          if (f !== undefined ? f.length >= 2 : i.length >= 9) return;
+          st.str = st.str === '0' ? String(k) : st.str + k;
+        }
+        paint(false);
+      };
+      el.addEventListener('click', (e) => {
+        const k = e.target.closest('[data-k]');
+        if (k) return press(k.dataset.k);
+        const c = e.target.closest('[data-qc]');
+        if (c) {
+          TG.haptic('select');
+          st.categoryId = c.dataset.qc;
+          paint();
+          if (amount() > 0) save(); // сумма уже есть — одно касание категории записывает
+          return;
+        }
+        if (e.target.closest('[data-qall]')) {
+          st.all = true;
+          return paint();
+        }
+        const t = e.target.closest('.seg button');
+        if (t && t.dataset.v !== st.type) {
+          TG.haptic('select');
+          st.type = t.dataset.v;
+          st.categoryId = guessed = null;
+          st.all = false;
+          $$('.seg button', el).forEach((b) => b.classList.toggle('on', b === t));
+          layoutSegs(el);
+          paint();
+        }
+      });
+      // долгое нажатие «стереть» очищает сумму
+      let hold;
+      const del = $('[data-k=del]', el);
+      del.addEventListener('pointerdown', () => (hold = setTimeout(() => ((st.str = ''), TG.haptic('medium'), paint(false)), 500)));
+      for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) del.addEventListener(ev, () => clearTimeout(hold));
+      $('#qday', el).onclick = () => {
+        TG.haptic('select');
+        st.day = (st.day + 1) % 3;
+        paint(false);
+      };
+      $('#qacc', el)?.addEventListener('change', (e) => {
+        st.accountId = e.target.value;
+        paint(false);
+      });
+      const note = $('#qnote', el);
+      note.oninput = () => {
+        const g = note.value.trim().length > 1 ? guessCategory({ type: st.type, merchant: note.value }, alive(D.rules), D.categories) : null;
+        guessed = g && g !== 'other' && g !== 'income_other' ? g : null;
+        if (!st.categoryId) paint();
+      };
+      note.onkeydown = (e) => e.key === 'Enter' && (note.blur(), save());
+      $('#qmore', el).onclick = () => {
+        close();
+        txForm(null, { type: st.type, amount: amount() || '', currency: cur(), accountId: st.accountId, categoryId: chosen(), merchant: note.value.trim(), date: new Date(Date.now() - st.day * 864e5).toISOString() });
+      };
+      $('#qsave', el).onclick = save;
+      const onKey = (e) => {
+        if (!el.isConnected) return document.removeEventListener('keydown', onKey);
+        if (e.target.matches?.('input,select,textarea') || $('.dialog-wrap')) return;
+        if (/^\d$/.test(e.key)) press(e.key);
+        else if (e.key === ',' || e.key === '.') press(',');
+        else if (e.key === 'Backspace') press('del');
+        else if (e.key === 'Enter') (e.preventDefault(), save());
+      };
+      document.addEventListener('keydown', onKey);
+      paint();
+      if (note.value) note.oninput();
+    },
+  });
+}
+
+/** Экран «Записано» после запуска с виджета: сохраняет в облако и сам закрывает приложение. */
+function savedScreen(tx, undo) {
+  TG.haptic('success');
+  const c = cat(tx.categoryId);
+  const day = new Date().toDateString();
+  const today = alive(D.transactions).filter((t) => t.type === 'expense' && !t.excluded && new Date(t.date).toDateString() === day).reduce((s, t) => s + toBase(D, t.amount, t.currency), 0);
+  const w = document.createElement('div');
+  w.className = 'saved-screen';
+  w.innerHTML = `<div class="saved"><div class="ok"><svg viewBox="0 0 64 64" fill="none"><circle cx="32" cy="32" r="29"/><path d="m20 33 8.5 8.5L45 25"/></svg></div>
+    <div class="big num">${tx.type === 'income' ? '+' : '−'}${fmt(tx.amount, tx.currency)}</div>
+    <div class="muted">${c.icon} ${esc(c.name)}${tx.merchant ? ' · ' + esc(tx.merchant) : ''}</div>
+    ${tx.type === 'expense' ? `<div class="small faint" style="margin-top:14px">Сегодня потрачено ${fmtB(today)}</div>` : ''}
+    <div class="btns" style="margin-top:28px"><button class="btn" data-u>Отменить</button><button class="btn" data-o>Открыть</button></div></div>`;
+  document.body.appendChild(w);
+  let live = true;
+  const done = () => {
+    live = false;
+    w.classList.add('out');
+    setTimeout(() => w.remove(), 300);
+  };
+  $('[data-o]', w).onclick = done;
+  $('[data-u]', w).onclick = async () => {
+    done();
+    await undo();
+    toast('Запись отменена');
+  };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  Promise.all([wait(1700), Promise.race([cloudSync(), wait(5000)])]).then(() => {
+    if (!live) return;
+    if (TG.tg()) TG.closeApp();
+    else done();
+  });
+}
+
+// ----- команды, виджеты, бот ---------------------------------------------------------
+const codeRow = (v, shown = v) => `<div class="row-flex" style="margin:8px 0"><div class="code grow">${esc(shown)}</div><button type="button" class="btn sm" data-copy="${esc(v)}" aria-label="Скопировать">⧉</button></div>`;
+const botName = () => bot?.username || D.settings.botName || '';
+const wireCopy = (el) => el.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-copy]');
+  if (b) copyText(b.dataset.copy);
+});
+function widgetGuide() {
+  const name = botName();
+  const cats = catsByUse('expense');
+  if (!D.settings.widgetSeen) store.mutate((d) => ((d.settings.widgetSeen = true), (d.settings.updatedAt = nowISO())));
+  openSheet(`${sheetHead('Быстрая запись')}
+    <div class="small muted">Одно касание на экране «Домой» — и сразу открывается ввод суммы. Выбрали категорию — записано, приложение закрылось само.</div>
+    ${name ? '' : `<form id="bn" style="margin-top:12px"><label class="field"><span>Имя вашего бота (то, что заканчивается на bot)</span><div class="row-flex"><input class="input" name="n" placeholder="my_aura_bot" autocapitalize="off" autocorrect="off" spellcheck="false" required><button class="btn primary">OK</button></div></label></form>`}
+    ${name ? `
+    <div class="section-h">1 · Скопируйте ссылку</div>
+    <label class="field" style="margin-top:0"><select class="input" id="wk"><option value="new">Расход — любая категория</option><option value="income">Доход</option>${cats.map((c) => `<option value="e-${c.id}">${c.icon} Сразу «${esc(c.name)}»</option>`).join('')}</select></label>
+    <div id="wl">${codeRow(TG.quickLink(name))}</div>
+    <div class="section-h">2 · Создайте команду</div>
+    <ol class="steps">
+      <li>Откройте приложение <b>«Команды»</b> → <b>＋</b> справа вверху.</li>
+      <li>В поиске действий найдите <b>«Открыть URL»</b> и добавьте его.</li>
+      <li>Вставьте ссылку в поле <b>URL</b>.</li>
+      <li>Нажмите на название сверху → <b>Переименовать</b> → «Расход» → <b>Готово</b>.</li>
+    </ol>
+    <div class="section-h">3 · Поставьте, куда удобно</div>
+    <div class="group">
+      <div class="gi"><span>🟦</span><span class="grow"><b>Виджет</b><div class="xs muted">Удерживайте экран «Домой» → Изменить → Добавить виджет → Команды → выберите «Расход»</div></span></div>
+      <div class="gi"><span>🔘</span><span class="grow"><b>Кнопка действия</b><div class="xs muted">Настройки → Кнопка действия → Команда → «Расход»</div></span></div>
+      <div class="gi"><span>🔒</span><span class="grow"><b>Экран блокировки</b><div class="xs muted">Удерживайте экран блокировки → Настроить → добавьте виджет «Команды»</div></span></div>
+      <div class="gi"><span>👆</span><span class="grow"><b>Касание задней панели</b><div class="xs muted">Настройки → Универсальный доступ → Касание → Касание задней панели</div></span></div>
+      <div class="gi"><span>🗣️</span><span class="grow"><b>Голосом</b><div class="xs muted">«Siri, Расход»</div></span></div>
+    </div>
+    ${TG.canAddToHome() ? '<div class="section-h">Иконка приложения</div><button class="btn block" id="home">📲 Добавить AuraFinance на экран «Домой»</button>' : ''}
+    <label class="switch" style="margin-top:14px"><span>Закрывать приложение после быстрой записи</span><input type="checkbox" id="qclose" ${D.settings.quickClose !== false ? 'checked' : ''}></label>
+    <button class="btn block" id="try" style="margin-top:6px">Попробовать сейчас</button>` : ''}`, {
+    full: true,
+    onMount(el, close) {
+      wireCopy(el);
+      $('#bn', el)?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const n = e.target.n.value.trim().replace(/^.*t\.me\//, '').replace(/^@/, '').replace(/[/?].*$/, '');
+        if (!/^[A-Za-z]\w{3,30}bot$/i.test(n)) return toast('✕ Имя бота состоит из латинских букв и заканчивается на «bot»', 3500);
+        await store.mutate((d) => ((d.settings.botName = n), (d.settings.updatedAt = nowISO())));
+        close();
+        widgetGuide();
+      });
+      $('#wk', el)?.addEventListener('change', (e) => ($('#wl', el).innerHTML = codeRow(TG.quickLink(name, e.target.value))));
+      $('#home', el)?.addEventListener('click', TG.addToHome);
+      $('#qclose', el)?.addEventListener('change', (e) => store.mutate((d) => ((d.settings.quickClose = e.target.checked), (d.settings.updatedAt = nowISO()))));
+      $('#try', el)?.addEventListener('click', () => {
+        close();
+        quickSheet();
+      });
+    },
+  });
+}
+
+function botSheet() {
+  if (!bot) {
+    openSheet(`${sheetHead('Записи через бота')}
+      <div class="small muted">Подключите своего бота — и траты можно будет записывать, не открывая приложение:</div>
+      <div class="ins" style="margin-top:12px"><div class="i">💬</div><div class="grow"><div class="h">Сообщением</div><div class="p">Напишите боту «350 кофе» или «+5000 зарплата».</div></div></div>
+      <div class="ins"><div class="i">💳</div><div class="grow"><div class="h">Сама после оплаты Apple Pay</div><div class="p">Команда iPhone отправит сумму и магазин в чат.</div></div></div>
+      <div class="ins"><div class="i">✉️</div><div class="grow"><div class="h">Из SMS банка</div><div class="p">Без единого касания.</div></div></div>
+      <ol class="steps">
+        <li>Откройте <b>@BotFather</b> → команда <b>/mybots</b> → ваш бот → <b>API Token</b>.</li>
+        <li>Скопируйте токен и вставьте сюда.</li>
+      </ol>
+      <form id="btf"><label class="field"><span>Токен бота</span><input class="input" name="t" type="password" autocomplete="off" autocapitalize="off" placeholder="1234567890:AA…" required></label>
+      <button class="btn primary block" style="margin-top:12px">Подключить</button></form>
+      <div class="xs faint" style="margin-top:12px">Токен — это ключ от вашего бота. Он хранится только в вашем облаке Telegram и на этом устройстве. Никому его не отправляйте. Заменить его можно в @BotFather → Revoke.</div>`, {
+      onMount(el, close) {
+        $('#btf', el).onsubmit = async (e) => {
+          e.preventDefault();
+          const token = e.target.t.value.trim();
+          const btn = $('button.primary', el);
+          if (!Bot.validToken(token)) return toast('✕ Это не похоже на токен: скопируйте его из @BotFather целиком', 3500);
+          btn.disabled = true;
+          btn.textContent = 'Подключаю…';
+          try {
+            if (!(await Bot.tokenMatches(token, TG.tg().initData))) throw new Error('Это токен другого бота. Нужен токен бота, в котором открыто приложение');
+            await saveBot(await Bot.connect(token, TG.tgUser().id, appUrl()));
+            close();
+            toast('✓ Бот подключён');
+            botSheet();
+          } catch (err) {
+            toast('✕ ' + err.message, 5000);
+            btn.disabled = false;
+            btn.textContent = 'Подключить';
+          }
+        };
+      },
+    });
+    return;
+  }
+  const url = Bot.ingestUrl(bot);
+  const send = (n, value) => `
+    <ol class="steps" start="${n}">
+      <li>Добавьте действие <b>«Получить содержимое URL»</b>, вставьте ссылку из пункта «Ссылка» и нажмите стрелку справа.</li>
+      <li><b>Метод</b>: POST. <b>Тело запроса</b>: <b>Форма</b>.</li>
+      <li><b>Добавить поле → Текст</b>. Ключ: <span class="code" style="padding:2px 7px">text</span>, значение: ${value}</li>
+    </ol>`;
+  openSheet(`${sheetHead('Записи через бота')}
+    <div class="ins good"><div class="i">✅</div><div class="grow"><div class="h">@${esc(bot.username)} подключён</div><div class="p">Записи появляются здесь при каждом открытии приложения.</div></div></div>
+    <button class="btn block" style="margin-top:10px" id="chk">🔄 Проверить сейчас</button>
+    <div class="section-h">Сообщением</div>
+    <div class="small muted" style="margin:0 4px">Пишите боту: <b>350 кофе</b>, <b>такси 420</b>, <b>12к аренда</b>, <b>+5000 зарплата</b>, <b>вчера 900 аптека</b>. Можно несколько строк сразу или переслать SMS банка. Telegram хранит такие сообщения <b>24 часа</b> — открывайте приложение хотя бы раз в день.</div>
+
+    <div class="section-h">Ссылка для команд iPhone</div>
+    ${codeRow(url, url.replace(/bot\d+:[^/]+/, 'bot••••••'))}
+    <div class="xs faint" style="margin:0 4px">Внутри ссылки — токен. Не публикуйте её и не делитесь командами, где она есть.</div>
+
+    <div class="section-h">Apple Pay — само после оплаты</div>
+    <ol class="steps"><li><b>Команды → Автоматизация → ＋ → Транзакция</b>. Выберите карты, отметьте <b>Запускать сразу</b>.</li><li><b>Новая пустая автоматизация</b>.</li></ol>
+    ${send(3, 'текст ниже; вместо слов «Сумма», «Продавец», «Карта» подставьте переменные из «Ввод команды».')}
+    ${codeRow('wallet|Сумма|Продавец|Карта')}
+
+    <div class="section-h">SMS банка — само</div>
+    <ol class="steps"><li><b>Автоматизация → ＋ → Сообщение</b>. Отправитель — ваш банк (например, 900). Отметьте <b>Запускать сразу</b>.</li></ol>
+    ${send(2, 'переменная <b>«Ввод команды»</b> → <b>Содержимое</b>.')}
+
+    <div class="section-h">Команда без открытия приложения</div>
+    <ol class="steps"><li>Новая команда → действие <b>«Запросить ввод»</b> (Текст), вопрос: «Сумма и на что?»</li></ol>
+    ${send(2, 'переменная <b>«Предоставленный ввод»</b>.')}
+    <div class="xs muted" style="margin:0 4px">Скажите «Siri, Расход» → продиктуйте «350 кофе» → готово.</div>
+    <button class="btn danger block" style="margin-top:20px" id="off">Отключить бота</button>`, {
+    full: true,
+    onMount(el, close) {
+      wireCopy(el);
+      $('#chk', el).onclick = () => checkBot({ manual: true });
+      $('#off', el).onclick = async () => {
+        if (!(await ask('Отключить бота?', { text: 'Операции останутся. Токен будет удалён из приложения.', ok: 'Отключить', danger: true }))) return;
+        try {
+          await saveBot(null);
+          close();
+          toast('✓ Бот отключён');
+        } catch (e) {
+          toast('✕ Нет связи с Telegram, попробуйте ещё раз');
+        }
+      };
+    },
+  });
+}
+
 // ----- распознать текст ------------------------------------------------------------
 function pasteSheet(prefill = '') {
-  openSheet(`${sheetHead('Из уведомления')}
-    <div class="small muted">Вставьте текст SMS или push-уведомления банка — приложение само найдёт сумму, магазин, карту и категорию.</div>
-    <label class="field"><textarea class="input" id="ptext" placeholder="Покупка 450р PYATEROCHKA Баланс: 12 340р">${esc(prefill)}</textarea></label>
+  openSheet(`${sheetHead('Распознать текст')}
+    <div class="small muted">Вставьте SMS банка или напишите своими словами — приложение само найдёт сумму, магазин и категорию.</div>
+    <label class="field"><textarea class="input" id="ptext" placeholder="350 кофе — или текст SMS: Покупка 450р PYATEROCHKA Баланс: 12 340р">${esc(prefill)}</textarea></label>
     <div class="btns" style="margin-top:10px"><button class="btn" id="pclip">📋 Из буфера</button><button class="btn primary" id="pgo">Распознать</button></div>
     <div id="pres" style="margin-top:14px"></div>`, {
     onMount(el, close) {
@@ -790,7 +1325,6 @@ function pasteSheet(prefill = '') {
           $('#pres', el).innerHTML = '<div class="ins bad"><div class="i">🤔</div><div><div class="h">Не нашёл сумму</div><div class="p">Проверьте текст или добавьте операцию вручную.</div></div></div>';
           return;
         }
-        tx.source = 'sms';
         $('#pres', el).innerHTML = `<section class="glass card" style="padding:8px 12px"><div class="list">${txRow(tx)}</div></section><div class="btns" style="margin-top:10px"><button class="btn" id="pedit">Изменить</button><button class="btn primary" id="padd">Добавить</button></div>`;
         $('#padd', el).onclick = async () => {
           await store.mutate((d) => d.transactions.push(tx));
@@ -877,7 +1411,7 @@ function accountForm(a = null) {
       };
       $('#del', el)?.addEventListener('click', async () => {
         const used = D.transactions.some((t) => !t.deleted && (t.accountId === a.id || t.toAccountId === a.id));
-        if (!confirm(used ? 'У счёта есть операции. Удалить счёт? Операции останутся, но без счёта. Лучше отправить в архив.' : 'Удалить счёт?')) return;
+        if (!(await ask('Удалить счёт?', { text: used ? 'У счёта есть операции: они останутся, но без счёта. Лучше отправить его в архив.' : '', ok: 'Удалить', danger: true }))) return;
         await store.mutate((d) => softDelete(d.accounts, a.id));
         close();
       });
@@ -920,7 +1454,7 @@ function assetForm(a = null, presetType) {
         close();
       };
       $('#del', el)?.addEventListener('click', async () => {
-        if (!confirm('Удалить?')) return;
+        if (!(await ask('Удалить?', { ok: 'Удалить', danger: true }))) return;
         await store.mutate((d) => softDelete(d.assets, a.id));
         close();
       });
@@ -990,7 +1524,7 @@ function debtForm(debt = null) {
         debtPayForm(debt);
       });
       $('#del', el)?.addEventListener('click', async () => {
-        if (!confirm('Удалить долг?')) return;
+        if (!(await ask('Удалить долг?', { ok: 'Удалить', danger: true }))) return;
         await store.mutate((d) => softDelete(d.debts, debt.id));
         close();
       });
@@ -1052,7 +1586,7 @@ function goalForm(g = null) {
         if (g && saved >= num(f.target.value) && g.saved < g.target) toast('🎉 Цель достигнута!');
       };
       $('#del', el)?.addEventListener('click', async () => {
-        if (!confirm('Удалить цель?')) return;
+        if (!(await ask('Удалить цель?', { ok: 'Удалить', danger: true }))) return;
         await store.mutate((d) => softDelete(d.goals, g.id));
         close();
       });
@@ -1064,7 +1598,14 @@ function goalForm(g = null) {
 async function settingsSheet() {
   const cfg = await getSyncConfig();
   const s = D.settings;
+  const bio = await TG.biometricName();
+  const lock = await kvGet('lock');
   openSheet(`${sheetHead('Настройки')}
+    ${TG.tg() ? `<div class="section-h">Быстрая запись</div>
+    <div class="group">
+      <button class="gi" data-act="widget-guide"><span>⚡️</span><span class="grow">Виджет, кнопка и Siri<div class="xs muted">Записать трату в одно касание</div></span><span class="chev">›</span></button>
+      <button class="gi" data-act="bot"><span>💬</span><span class="grow">Записи через бота<div class="xs ${bot ? 'green' : 'muted'}">${bot ? 'Подключён · @' + esc(bot.username) : 'Сообщением, Apple Pay, SMS'}</div></span><span class="chev">›</span></button>
+    </div>` : ''}
     <div class="section-h">Основное</div>
     <div class="group" style="padding:2px 14px 12px">
       <label class="field"><span>Ваше имя</span><input class="input" data-set="name" value="${esc(s.name || '')}"></label>
@@ -1078,11 +1619,16 @@ async function settingsSheet() {
       </div>
     </div>
 
-    <div class="section-h">Автоматизация</div>
+    ${TG.tg() ? `<div class="section-h">Безопасность и копия</div>
     <div class="group">
-      <button class="gi" data-act="automation"><span>⚡️</span><span class="grow">Автоимпорт из SMS и Apple Pay<div class="xs muted">Команды iPhone</div></span><span class="chev">›</span></button>
+      ${bio ? `<label class="gi"><span>🔐</span><span class="grow">Вход по ${bio}</span><span class="switch" style="padding:0"><input type="checkbox" id="lock" ${lock ? 'checked' : ''}></span></label>` : ''}
+      <button class="gi" data-act="sync-now"><span>☁️</span><span class="grow">Облако Telegram<div class="xs ${ui.syncState === 'err' ? 'red' : 'muted'}">${ui.syncState === 'err' ? 'Нет связи — повторю сам' : ui.cloudAt ? 'Сохранено в ' + timeRu(ui.cloudAt) : 'Сохраняется само'}</div></span></button>
+    </div>` : ''}
+    <div class="section-h">${TG.tg() ? 'Для анализа с Claude' : 'Автоматизация'}</div>
+    <div class="group">
+      <button class="gi${TG.tg() ? ' hidden' : ''}" data-act="automation"><span>⚡️</span><span class="grow">Автоимпорт из SMS и Apple Pay<div class="xs muted">Команды iPhone</div></span><span class="chev">›</span></button>
       <button class="gi" data-act="sync-settings"><span>☁️</span><span class="grow">Синхронизация с GitHub<div class="xs ${cfg.enabled ? 'green' : 'muted'}">${cfg.enabled ? `Включена · ${esc(cfg.owner)}/${esc(cfg.repo)}${cfg.lastSync ? ' · ' + timeRu(cfg.lastSync) : ''}` : 'Выключена'}</div></span><span class="chev">›</span></button>
-      ${cfg.enabled ? '<button class="gi" data-act="sync-now"><span>🔄</span><span class="grow">Синхронизировать сейчас</span></button>' : ''}
+      ${cfg.enabled && !TG.tg() ? '<button class="gi" data-act="sync-now"><span>🔄</span><span class="grow">Синхронизировать сейчас</span></button>' : ''}
     </div>
 
     <div class="section-h">Учёт</div>
@@ -1102,7 +1648,7 @@ async function settingsSheet() {
       <button class="gi" data-act="demo"><span>🧪</span><span class="grow">Загрузить демо-данные</span></button>
       <button class="gi red" data-act="reset"><span>🗑️</span><span class="grow">Удалить все данные</span></button>
     </div>
-    <div class="xs faint center" style="margin:18px 0 4px">Liquid Finance · данные хранятся на вашем iPhone${cfg.enabled ? ' и в вашем приватном репозитории' : ''}</div>`, {
+    <div class="xs faint center" style="margin:18px 0 4px">${APP} · данные хранятся ${TG.tg() ? 'в вашем облаке Telegram' : 'на вашем устройстве'}${cfg.enabled ? ' и в вашем приватном репозитории' : ''}</div>`, {
     full: true,
     onMount(el) {
       $$('[data-set]', el).forEach((inp) => {
@@ -1117,14 +1663,24 @@ async function settingsSheet() {
           if (k === 'theme') applyTheme();
         };
       });
+      $('#lock', el)?.addEventListener('change', async (e) => {
+        const on = e.target.checked;
+        const res = await TG.biometricAuth(on ? 'Включить вход по ' + bio : 'Выключить вход по ' + bio);
+        if (res !== 'ok') {
+          e.target.checked = !on;
+          if (res === 'denied') TG.openBiometricSettings();
+          return toast('✕ Не удалось подтвердить');
+        }
+        await kvSet('lock', on);
+        toast(on ? `✓ Вход по ${bio} включён` : '✓ Вход без проверки');
+      });
       $('#imp', el).onchange = async (e) => {
         const file = e.target.files[0];
         if (!file) return;
         try {
           const j = JSON.parse(await file.text());
           if (!j.transactions) throw new Error('Неверный файл');
-          if (!confirm(`Восстановить? Операций в копии: ${j.transactions.length}. Текущие данные будут объединены с копией.`)) return;
-          const { mergeData } = await import('./store.js');
+          if (!(await ask('Восстановить из копии?', { text: `Операций в копии: ${j.transactions.length}. Они объединятся с текущими данными.`, ok: 'Восстановить' }))) return;
           store.replace(mergeData(D, j));
           D = store.data;
           toast('✓ Восстановлено');
@@ -1282,7 +1838,7 @@ function categoryForm(c = null) {
         categoriesSheet();
       };
       $('#del', el)?.addEventListener('click', async () => {
-        if (!confirm('Удалить категорию? Операции останутся, но станут «Без категории».')) return;
+        if (!(await ask('Удалить категорию?', { text: 'Операции останутся, но станут «Без категории».', ok: 'Удалить', danger: true }))) return;
         await store.mutate((d) => softDelete(d.categories, c.id));
         close();
         categoriesSheet();
@@ -1310,9 +1866,21 @@ function ratesSheet() {
   const b = base();
   openSheet(`${sheetHead('Курсы валют')}
     <div class="small muted">Сколько ${CURRENCY_SYMBOL[b] || b} стоит 1 единица валюты. Используется для пересчёта в общую сумму.</div>
+    <button type="button" class="btn sm block" style="margin-top:12px" id="rload">🌐 Загрузить свежие курсы</button>
     <form id="rf"><div class="grid2" style="gap:10px">${CURRENCIES.filter((c) => c !== b).map((c) => `<label class="field"><span>1 ${c} =</span><input class="input num" inputmode="decimal" name="${c}" value="${Math.round(rate(D, c) * 10000) / 10000}"></label>`).join('')}</div>
     <button class="btn primary block" style="margin-top:14px">Сохранить</button></form>`, {
     onMount(el, close) {
+      $('#rload', el).onclick = async () => {
+        try {
+          const j = await (await fetch(`https://open.er-api.com/v6/latest/${b}`)).json();
+          let n = 0;
+          for (const c of CURRENCIES) if (c !== b && j.rates?.[c] > 0) ($('#rf', el)[c].value = Number((1 / j.rates[c]).toPrecision(5))), n++;
+          if (!n) throw new Error();
+          toast('✓ Курсы загружены — нажмите «Сохранить»');
+        } catch {
+          toast('✕ Не удалось загрузить курсы');
+        }
+      };
       $('#rf', el).onsubmit = async (e) => {
         e.preventDefault();
         await store.mutate((d) => {
@@ -1359,6 +1927,7 @@ function csvSheet() {
 }
 
 async function shareOrDownload(name, text, type) {
+  if (TG.tg()) return tgExport(name, text, type);
   const file = new File([text], name, { type });
   if (navigator.canShare?.({ files: [file] })) {
     try {
@@ -1374,6 +1943,27 @@ async function shareOrDownload(name, text, type) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
+// Внутри Telegram скачивание файлов не работает: файл присылает бот, без бота — меню «Поделиться» или буфер
+async function tgExport(name, text, type) {
+  if (bot) {
+    toast('Отправляю файл в чат…');
+    try {
+      await saveBot(await Bot.sendFile(bot, name, text, type, 'AuraFinance'));
+      return toast('✓ Файл в чате с ботом');
+    } catch (e) {
+      console.warn(e);
+    }
+  }
+  const file = new File([text], name, { type });
+  if (navigator.canShare?.({ files: [file] })) {
+    try {
+      return await navigator.share({ files: [file], title: name });
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+    }
+  }
+  copyText(text, '✓ Скопировано — вставьте в «Заметки» или «Файлы»');
+}
 function exportCSV() {
   const rows = [['Дата', 'Тип', 'Сумма', 'Валюта', 'Категория', 'Счёт', 'Продавец', 'Заметка', 'Источник']];
   for (const t of alive(D.transactions).sort(byDateDesc)) rows.push([t.date.slice(0, 16).replace('T', ' '), { expense: 'Расход', income: 'Доход', transfer: 'Перевод', debt: 'Долг' }[t.type], String(t.type === 'expense' || (t.type === 'debt' && t.direction === 'out') ? -t.amount : t.amount).replace('.', ','), t.currency, t.categoryId ? cat(t.categoryId).name : '', acc(t.accountId)?.name || '', t.merchant || '', t.note || '', t.source || '']);
@@ -1388,51 +1978,55 @@ async function reportSheet() {
     <div class="btns" style="margin-top:12px"><button class="btn" id="rshare">Поделиться</button><button class="btn primary" id="rcopy">Скопировать</button></div>`, {
     full: true,
     onMount(el) {
-      $('#rcopy', el).onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(text);
-          toast('✓ Скопировано — вставьте в Claude');
-        } catch {
-          toast('Выделите текст и скопируйте вручную');
-        }
-      };
+      $('#rcopy', el).onclick = () => copyText(text, '✓ Скопировано — вставьте в Claude');
       $('#rshare', el).onclick = () => (navigator.share ? navigator.share({ text }).catch(() => {}) : shareOrDownload('report.md', text, 'text/markdown'));
     },
   });
 }
 
+async function startWith(dd, { name = '', demo = false } = {}) {
+  dd.settings.name = name;
+  dd.settings.onboarded = true;
+  dd.settings.demo = demo || undefined;
+  dd.settings.defaultAccountId ||= 'acc_card';
+  dd.settings.theme = D.settings.theme;
+  dd.settings.botName = D.settings.botName;
+  dd.epoch = nowISO(); // «новая жизнь» данных: другие устройства возьмут её целиком
+  await store.replace(dd);
+  D = store.data;
+  closeAll();
+  ui.tab = 'home';
+  moveDrop(false);
+  render(false);
+}
 function onboarding() {
+  const guess = { KZ: 'KZT', UZ: 'UZS', TR: 'TRY', KG: 'KGS', AZ: 'AZN', GE: 'GEL', AM: 'AMD', BY: 'BYN', UA: 'UAH', US: 'USD', GB: 'GBP', DE: 'EUR', FR: 'EUR' }[(navigator.language.split('-')[1] || '').toUpperCase()] || 'RUB';
   openSheet(`<div class="center" style="padding:10px 0 4px">
-      <div style="font-size:60px;filter:drop-shadow(0 8px 24px rgba(139,157,255,.6))">💧</div>
-      <h2 style="margin:8px 0 6px;font-size:26px;letter-spacing:-.03em">Liquid Finance</h2>
-      <div class="muted small">Доходы, расходы, долги, активы и умная аналитика.<br>Автоимпорт из SMS и Apple Pay.</div>
+      <img src="icons/icon-192.png" alt="" width="84" height="84" style="border-radius:22px;box-shadow:0 14px 40px -8px rgba(139,120,255,.7)">
+      <h2 style="margin:14px 0 6px;font-size:28px;letter-spacing:-.03em">${APP}</h2>
+      <div class="muted small">Расходы, доходы, долги и капитал — в одном месте.<br>${TG.tg() ? 'Данные хранятся в вашем облаке Telegram.' : 'Данные хранятся на вашем устройстве.'}</div>
     </div>
-    <label class="field"><span>Как вас зовут?</span><input class="input" id="obn" placeholder="Имя" autocomplete="given-name"></label>
-    <label class="field"><span>Основная валюта</span><select class="input" id="obc">${curOptions('RUB')}</select></label>
+    <label class="field"><span>Как вас зовут?</span><input class="input" id="obn" placeholder="Имя" autocomplete="given-name" value="${esc(TG.tgUser()?.first_name || '')}"></label>
+    <label class="field"><span>Основная валюта</span><select class="input" id="obc">${curOptions(guess)}</select></label>
     <button class="btn primary block" style="margin-top:16px" id="obstart">Начать</button>
-    <button class="btn block" style="margin-top:10px" id="obdemo">Посмотреть на демо-данных</button>`, {
-    onMount(el, close) {
-      const finish = async (demo) => {
-        const name = $('#obn', el).value.trim();
-        const cur = $('#obc', el).value;
-        if (demo) {
-          const dd = demoData(cur);
-          dd.settings.name = name;
-          dd.settings.onboarded = true;
-          store.replace(dd);
-        } else {
-          const dd = defaultData(cur);
-          dd.settings.name = name;
-          dd.settings.onboarded = true;
-          dd.settings.defaultAccountId = 'acc_card';
-          store.replace(dd);
+    <button class="btn block" style="margin-top:10px" id="obdemo">Посмотреть на демо-данных</button>
+    <label class="btn block" style="margin-top:10px;background:none;box-shadow:none;color:var(--accent)">Перенести из резервной копии<input type="file" id="obimp" accept=".json,application/json" hidden></label>`, {
+    locked: true,
+    onMount(el) {
+      const name = () => $('#obn', el).value.trim();
+      const cur = () => $('#obc', el).value;
+      $('#obstart', el).onclick = () => startWith(defaultData(cur()), { name: name() });
+      $('#obdemo', el).onclick = () => startWith(demoData(cur()), { name: name(), demo: true });
+      $('#obimp', el).onchange = async (e) => {
+        try {
+          const j = JSON.parse(await e.target.files[0].text());
+          if (!Array.isArray(j.transactions)) throw new Error('это не резервная копия');
+          await startWith(j, { name: name() || j.settings?.name });
+          toast(`✓ Перенесено операций: ${alive(D.transactions).length}`);
+        } catch (err) {
+          toast('✕ Не получилось: ' + err.message, 4000);
         }
-        D = store.data;
-        close();
-        render(false);
       };
-      $('#obstart', el).onclick = () => finish(false);
-      $('#obdemo', el).onclick = () => finish(true);
     },
   });
 }
@@ -1442,6 +2036,9 @@ const actions = {
   tab: (el) => switchTab(el.dataset.v),
   settings: () => settingsSheet(),
   'new-tx': () => txForm(),
+  quick: () => quickSheet(),
+  'widget-guide': () => widgetGuide(),
+  bot: () => botSheet(),
   'edit-tx': (el) => {
     const t = D.transactions.find((x) => x.id === el.dataset.id);
     if (!t) return;
@@ -1503,20 +2100,26 @@ const actions = {
   'import-csv': () => csvSheet(),
   'export-json': () => shareOrDownload(`finance-backup-${todayStr()}.json`, JSON.stringify(D, null, 1), 'application/json'),
   'export-csv': () => exportCSV(),
-  demo: () => {
-    if (!confirm('Заменить текущие данные демонстрационными?')) return;
-    const dd = demoData(base());
-    dd.settings.name = D.settings.name;
-    dd.settings.onboarded = true;
-    store.replace(dd);
-    D = store.data;
-    $$('.sheet-wrap').forEach((w) => w.remove());
-    document.body.style.overflow = '';
-    render(false);
+  demo: async () => {
+    if (!(await ask('Заменить данные демонстрационными?', { text: 'Ваши текущие операции будут стёрты. Сначала сделайте резервную копию.', ok: 'Заменить', danger: true }))) return;
+    startWith(demoData(base()), { name: D.settings.name, demo: true });
+  },
+  'demo-end': async () => {
+    if (!(await ask('Начать с чистого листа?', { text: 'Демонстрационные операции исчезнут.', ok: 'Начать' }))) return;
+    startWith(defaultData(base()), { name: D.settings.name });
   },
   reset: async () => {
-    if (!confirm('Удалить ВСЕ данные на этом устройстве? Это нельзя отменить.')) return;
-    if (!confirm('Точно? Сделайте резервную копию, если сомневаетесь.')) return;
+    if (!(await ask('Удалить все данные?', { text: cloud ? 'Данные сотрутся на этом устройстве и в облаке Telegram.' : 'Данные на этом устройстве сотрутся.', ok: 'Удалить', danger: true }))) return;
+    if (!(await ask('Точно удалить?', { text: 'Вернуть их можно будет только из резервной копии.', ok: 'Удалить навсегда', danger: true }))) return;
+    if (cloud) {
+      clearTimeout(cloudTimer);
+      await cloudBusy;
+      try {
+        await cloud.wipe(nowISO());
+      } catch (e) {
+        return toast('✕ Нет связи с Telegram — данные не удалены');
+      }
+    }
     await kvSet('data', null);
     await kvSet('sync', null);
     location.reload();
@@ -1529,8 +2132,7 @@ function switchTab(tab) {
     return;
   }
   ui.tab = tab;
-  $$('.sheet-wrap').forEach((w) => w.remove());
-  document.body.style.overflow = '';
+  closeAll();
   render(false);
   moveDrop(true);
 }
@@ -1554,7 +2156,7 @@ function buildDock() {
   const dock = document.createElement('nav');
   dock.className = 'dock';
   dock.innerHTML = `<div class="tabbar glass"><i class="drop"></i>${TABS.map(([v, l, ic]) => `<button data-act="tab" data-v="${v}" aria-label="${l}">${ic}<span>${l}</span></button>`).join('')}</div>
-  <button class="fab glass press" data-act="new-tx" aria-label="Добавить">${I.plus}</button>`;
+  <button class="fab glass press" data-act="quick" aria-label="Записать расход">${I.plus}</button>`;
   document.body.appendChild(dock);
   requestAnimationFrame(() => moveDrop(false));
   window.addEventListener('resize', () => moveDrop(false));
@@ -1562,9 +2164,11 @@ function buildDock() {
 
 function applyTheme() {
   const t = D.settings.theme;
-  const dark = t === 'auto' ? matchMedia('(prefers-color-scheme: dark)').matches : t !== 'light';
+  const dark = t === 'auto' ? (TG.tg() ? TG.tg().colorScheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches) : t !== 'light';
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  $('meta[name=theme-color]')?.setAttribute('content', dark ? '#05060c' : '#eef1f8');
+  const bg = dark ? '#05060c' : '#eef1f8';
+  $('meta[name=theme-color]')?.setAttribute('content', bg);
+  TG.setTelegramColors(bg);
 }
 
 // ---------- глобальные события ------------------------------------------------
@@ -1572,7 +2176,9 @@ document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
   const fn = actions[el.dataset.act];
-  if (fn) fn(el, e);
+  if (!fn) return;
+  TG.haptic(['tab', 'txfilter', 'month', 'anperiod', 'debttab', 'clear-cat'].includes(el.dataset.act) ? 'select' : 'light');
+  fn(el, e);
 });
 document.addEventListener('input', (e) => {
   if (e.target.id === 'search') {
@@ -1594,6 +2200,10 @@ document.addEventListener('input', (e) => {
     }, 600);
   }
 });
+document.addEventListener('keydown', (e) => e.key === 'Escape' && goBack());
+// клавиатура открыта — прячем нижнюю панель, чтобы она не прыгала поверх неё
+document.addEventListener('focusin', (e) => e.target.matches('input:not([type=checkbox]):not([type=radio]),textarea') && document.body.classList.add('kb'));
+document.addEventListener('focusout', () => document.body.classList.remove('kb'));
 // блик жидкого стекла следует за пальцем
 document.addEventListener('pointermove', (e) => {
   const g = e.target.closest?.('.glass');
@@ -1611,10 +2221,68 @@ document.addEventListener('pointerdown', (e) => {
 }, { passive: true });
 
 // ---------- старт ------------------------------------------------------------------
+const splash = (html) => {
+  let el = $('#splash');
+  if (html === null) return el?.remove();
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'splash';
+    document.body.appendChild(el);
+  }
+  el.innerHTML = `<img src="icons/icon-192.png" alt="" width="92" height="92">${html}`;
+  return el;
+};
+/** Экран блокировки: ждёт Face ID. */
+async function unlock() {
+  if (!TG.tg() || !(await kvGet('lock'))) return;
+  const bio = await TG.biometricName();
+  if (!bio) return; // на этом устройстве проверки нет (например, компьютер)
+  closeAll();
+  for (;;) {
+    const el = splash(`<h2>${APP}</h2><div class="muted small">Вход по ${bio}</div>`);
+    const res = await TG.biometricAuth('Открыть ' + APP);
+    if (res === 'ok' || res === 'unavailable') return void splash(null);
+    el.innerHTML += `<button class="btn primary">${res === 'denied' ? 'Разрешить доступ' : 'Повторить'}</button>`;
+    await new Promise((r) => ($('button', el).onclick = r));
+    if (res === 'denied') TG.openBiometricSettings();
+  }
+}
+/** Первый запуск на устройстве: прежде чем предложить «Начать», ищем копию в облаке. */
+async function restoreFromCloud() {
+  for (;;) {
+    const el = splash('<div class="spin"></div><div class="muted small">Загружаю данные из Telegram…</div>');
+    try {
+      const r = await cloud.sync(structuredClone(store.data), { fresh: true });
+      if (r.data) {
+        store.data = r.data;
+        await store.persist();
+        D = (await store.load());
+      }
+      return splash(null);
+    } catch (e) {
+      console.warn('restore', e);
+      el.innerHTML = '<div class="big-e">📡</div><b>Не удалось загрузить данные</b><div class="muted small">Проверьте интернет — ваша копия в облаке цела.</div><button class="btn primary">Повторить</button>';
+      await new Promise((r) => ($('button', el).onclick = r));
+    }
+  }
+}
+
 async function init() {
+  if (await TG.initTelegram()) {
+    const user = TG.tgUser();
+    setNamespace(`tg${user?.id || 0}:`);
+    kv = TG.telegramKV();
+    if (kv) cloud = createCloud(kv, { load: () => kvGet('cloud'), save: (v) => kvSet('cloud', v) });
+    TG.onBack(goBack);
+    TG.biometricName(); // заранее, чтобы настройки открывались без задержки
+    TG.tg().onEvent('themeChanged', applyTheme);
+  }
   D = await store.load();
   applyTheme();
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
+  await unlock();
+  if (cloud && !D.settings.onboarded) await restoreFromCloud();
+  applyTheme();
   store.subscribe(() => {
     D = store.data;
     snapshot();
@@ -1624,20 +2292,34 @@ async function init() {
   buildDock();
   snapshot();
   render(false);
-  if (!D.settings.onboarded) onboarding();
   const params = new URLSearchParams(location.search);
-  if (params.get('add')) {
-    pasteSheet(params.get('add'));
-    history.replaceState(null, '', location.pathname);
-  } else if (params.get('new')) {
-    txForm(null, { type: params.get('new') === 'income' ? 'income' : 'expense' });
-    history.replaceState(null, '', location.pathname);
-  }
+  const start = TG.parseStart(TG.startParam());
+  if (!D.settings.onboarded) onboarding();
+  else if (start) quickSheet(start, { external: true });
+  else if (params.get('add')) pasteSheet(params.get('add'));
+  else if (params.get('new')) txForm(null, { type: params.get('new') === 'income' ? 'income' : 'expense' });
+  if (location.search && !TG.tg()) history.replaceState(null, '', location.pathname);
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-  doSync();
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') doSync();
+
+  const refresh = async () => {
+    doSync();
+    await cloudSync();
+    await checkBot();
+  };
+  if (cloud) await loadBot();
+  refresh().then(() => cloud?.gc().catch(() => {}));
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState === 'hidden') {
+      hiddenAt = Date.now();
+      return void cloudSync();
+    }
+    if (hiddenAt && Date.now() - hiddenAt > 120000) await unlock();
+    refresh();
   });
 }
-init();
+init().catch((e) => {
+  console.error(e);
+  splash('<b>Что-то пошло не так</b><div class="muted small">Данные не потеряны. Закройте приложение и откройте снова.</div>');
+});

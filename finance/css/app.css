@@ -373,3 +373,95 @@ select.input option { color: #000; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ===== Внутри Telegram ==================================================== */
+html.tg {
+  --safe-t: calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px));
+  --safe-b: max(var(--tg-safe-area-inset-bottom, 0px), var(--tg-content-safe-area-inset-bottom, 0px));
+}
+html.tg .dock { bottom: calc(var(--safe-b) + 8px); }
+body.kb .dock { opacity: 0; pointer-events: none; }
+body.kb .dock * { pointer-events: none; }
+.dock { transition: opacity 0.2s; }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sheet { background: #171a29; }
+  [data-theme='light'] .sheet { background: #f3f5fc; }
+}
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.input:focus-visible, .amount-in input:focus-visible, .search input:focus-visible { outline: none; }
+
+/* верх экрана: содержимое плавно уходит под системные кнопки Telegram */
+html.tg::before { content: ''; position: fixed; z-index: 30; inset: 0 0 auto; height: var(--safe-t); pointer-events: none; background: linear-gradient(var(--bg) 35%, transparent); }
+
+/* ===== Быстрая запись ====================================================== */
+.quick { padding-top: 14px; }
+.quick .grab { margin-bottom: 12px; }
+.q-top { display: flex; align-items: center; gap: 10px; }
+.q-top .seg { flex: 1; }
+.q-top .x { width: 38px; height: 38px; flex: 0 0 38px; border-radius: 50%; background: var(--field); display: grid; place-items: center; font-size: 15px; color: var(--muted); }
+.q-amount { display: flex; align-items: baseline; justify-content: center; gap: 8px; margin: 14px 0 8px; font-size: 58px; line-height: 1.05; font-weight: 760; letter-spacing: -0.045em; white-space: nowrap; }
+.q-amount.long { font-size: 42px; }
+.q-amount .c { font-size: 0.55em; color: var(--muted); font-weight: 650; }
+.q-meta { display: flex; justify-content: center; gap: 8px; margin-bottom: 12px; }
+.q-meta .chip { max-width: 44vw; }
+.q-acc { position: relative; display: block; overflow: hidden; }
+.q-acc span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-acc span::after { content: ' ▾'; opacity: 0.6; }
+.q-acc select { position: absolute; inset: 0; width: 100%; opacity: 0; font-size: 16px; }
+.q-note { text-align: center; height: 44px; border-radius: 99px; }
+.q-cats { margin-top: 12px; gap: 4px; max-height: 40vh; overflow-y: auto; scrollbar-width: none; }
+.q-cats .cat { padding: 8px 2px; transition: background 0.2s, box-shadow 0.2s; }
+.cat .n { max-width: 100%; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.q-cats .cat .n { display: block; white-space: nowrap; text-overflow: ellipsis; }
+.keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+.key { height: 52px; border-radius: 18px; font-size: 25px; font-weight: 560; display: grid; place-items: center; background: var(--field); box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.22); touch-action: manipulation; transition: transform 0.25s var(--spring), background 0.25s; }
+.key:active { transform: scale(0.94); background: rgba(139, 157, 255, 0.35); transition-duration: 0.05s; }
+.btn:disabled { opacity: 0.45; box-shadow: none; }
+@media (max-height: 740px) {
+  .q-amount { font-size: 44px; margin: 8px 0 4px; }
+  .q-meta { margin-bottom: 8px; }
+  .q-cats .cat { padding: 5px 2px; }
+  .q-cats .cat .e { width: 38px; height: 38px; font-size: 18px; border-radius: 13px; }
+  .key { height: 44px; font-size: 22px; }
+  .keypad { gap: 6px; margin: 8px 0; }
+}
+
+/* ===== «Записано» =========================================================== */
+.saved-screen { position: fixed; inset: 0; z-index: 95; display: grid; place-items: center; background: color-mix(in srgb, var(--bg) 72%, transparent); -webkit-backdrop-filter: blur(34px) saturate(180%); backdrop-filter: blur(34px) saturate(180%); animation: fadeIn 0.25s both; }
+.saved-screen.out { animation: fadeOut 0.3s both; }
+.saved { text-align: center; padding: 24px; width: min(360px, 100%); }
+.saved .big { font-size: 46px; font-weight: 760; letter-spacing: -0.04em; margin: 18px 0 4px; }
+.saved .ok svg { width: 104px; height: 104px; stroke: var(--green); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 22px rgba(74, 222, 128, 0.55)); }
+.saved .ok circle { stroke-dasharray: 183; stroke-dashoffset: 183; animation: draw 0.5s var(--ease) forwards; }
+.saved .ok path { stroke-dasharray: 40; stroke-dashoffset: 40; animation: draw 0.3s 0.35s var(--ease) forwards; }
+
+/* ===== Диалог, заставка ====================================================== */
+.dialog-wrap { position: fixed; inset: 0; z-index: 85; display: grid; place-items: center; padding: 24px; }
+.dialog { width: min(330px, 100%); padding: 22px 18px 18px; text-align: center; border-radius: 30px; background: linear-gradient(170deg, var(--glass-top), var(--sheet) 40%); --blur: 40px; animation: pop 0.4s var(--spring) both; }
+.dialog b { font-size: 18px; letter-spacing: -0.02em; }
+.dialog p { margin: 8px 4px 0; color: var(--muted); font-size: 14px; }
+.dialog .btns { margin-top: 18px; }
+.dialog .btn { padding: 0 10px; }
+.btn.danger-fill { color: #fff; background: linear-gradient(160deg, #fb7185, #e11d48); }
+.dialog-wrap.closing { animation: fadeOut 0.2s both; }
+@keyframes pop { from { transform: scale(0.86); opacity: 0; } }
+#splash { position: fixed; inset: 0; z-index: 120; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 30px; text-align: center; background: var(--bg); }
+#splash img { border-radius: 24px; box-shadow: 0 14px 50px -8px rgba(139, 120, 255, 0.7); margin-bottom: 8px; }
+#splash h2 { margin: 0; letter-spacing: -0.03em; }
+#splash .btn { margin-top: 14px; }
+#splash .big-e { font-size: 34px; }
+.spin { width: 26px; height: 26px; border-radius: 50%; border: 3px solid var(--track); border-top-color: var(--accent); animation: rot 0.8s linear infinite; }
+@keyframes rot { to { transform: rotate(1turn); } }
+.toast { display: flex; align-items: center; gap: 14px; width: max-content; }
+.toast button { color: var(--accent); font-weight: 700; }
+.toast { background: linear-gradient(165deg, var(--glass-top), var(--sheet)); }
+.group .gi .switch { flex: 0 0 auto; }
+
+/* ===== Читаемость поверх содержимого ======================================== */
+.tabbar.glass { background: linear-gradient(165deg, var(--glass-top), transparent 60%), color-mix(in srgb, var(--bg) 80%, transparent); --blur: 30px; }
+.fab.glass { background: linear-gradient(160deg, #98a7ff, #6366f1 60%, #4f46e5); }
+.toast.glass { background: linear-gradient(165deg, var(--glass-top), transparent 70%), color-mix(in srgb, var(--bg) 82%, transparent); }
+.stack > .chips { margin-top: 12px; }
+.sheet > .sheet-h { margin: 0 -18px 8px; padding: 8px 18px; top: -8px; border-radius: 0 0 22px 22px; }
+.sheet > .sheet-h::before { content: ''; position: absolute; z-index: -1; inset: 0 0 -10px; -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); background: color-mix(in srgb, var(--bg) 45%, transparent); -webkit-mask: linear-gradient(#000 70%, transparent); mask: linear-gradient(#000 70%, transparent); opacity: 0; transition: opacity 0.2s; }
+.sheet.scrolled > .sheet-h::before { opacity: 1; }

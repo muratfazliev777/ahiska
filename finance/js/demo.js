@@ -9,7 +9,7 @@ export function demoData(cur = 'RUB') {
   const t0 = nowISO();
   d.settings.defaultAccountId = 'acc_card';
   d.accounts = [
-    { id: 'acc_card', name: 'Т-Банк Black', type: 'card', currency: cur, initial: m(64000), last4: '4455', color: '#f59e0b', updatedAt: t0 },
+    { id: 'acc_card', name: 'Т-Банк Black', type: 'card', currency: cur, initial: m(164000), last4: '4455', color: '#f59e0b', updatedAt: t0 },
     { id: 'acc_sber', name: 'Сбер', type: 'card', currency: cur, initial: m(18000), last4: '1234', color: '#10b981', updatedAt: t0 },
     { id: 'acc_cash', name: 'Наличные', type: 'cash', currency: cur, initial: m(9000), last4: '', color: '#84cc16', updatedAt: t0 },
     { id: 'acc_save', name: 'Накопительный', type: 'savings', currency: cur, initial: m(150000), last4: '', color: '#6366f1', updatedAt: t0 },

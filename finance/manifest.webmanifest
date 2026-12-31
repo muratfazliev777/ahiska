@@ -1,6 +1,6 @@
 {
-  "name": "Liquid Finance",
-  "short_name": "Финансы",
+  "name": "AuraFinance",
+  "short_name": "AuraFinance",
   "description": "Учёт доходов, расходов, долгов и капитала",
   "start_url": "./",
   "scope": "./",

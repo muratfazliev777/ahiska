@@ -5,6 +5,7 @@
 | Поле | Описание |
 |---|---|
 | `settings` | `baseCurrency`, `rates` (сколько RUB за 1 единицу валюты), `monthlyBudget`, `savingsGoalPct`, `depositRate`, `investReturn`, `defaultAccountId` |
+| `epoch` | Когда данные начали заново. При синхронизации устройств побеждает более поздняя; при равных — записи сливаются по `updatedAt` |
 | `accounts[]` | `id, name, type (card/cash/savings/credit), currency, initial, last4, archived` (баланс = `initial` + движения по операциям) |
 | `categories[]` | `id, name, icon, color, kind (expense/income), group (need/want/save), budget` |
 | `transactions[]` | `id, type (expense/income/transfer/debt), amount (всегда > 0), currency, accountId, toAccountId (для transfer), toAmount, categoryId, date, merchant, note, source (manual/sms/wallet/quick/import), auto, raw (исходный текст SMS), balanceAfter, excluded (не учитывать в аналитике), direction (для debt: in/out), debtId` |
