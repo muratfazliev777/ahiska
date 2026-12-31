@@ -1,0 +1,6 @@
+ios/*.xcodeproj
+ios/build/
+ios/App/Info.plist
+ios/Widget/Info.plist
+ios/App/LiquidFinance.entitlements
+ios/Widget/LiquidFinanceWidget.entitlements

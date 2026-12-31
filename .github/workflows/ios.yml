@@ -1,0 +1,109 @@
+name: iOS app
+
+on:
+  push:
+    branches: ["main", "claude/**"]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode
+        run: |
+          XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XC" ] && sudo xcode-select -s "$XC"
+          xcodebuild -version
+          echo "::notice title=Xcode::$(xcodebuild -version | tr '\n' ' ')"
+
+      - name: Simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)["devices"]
+          ios=[(rt,x) for rt,v in d.items() if "iOS" in rt for x in v]
+          key=lambda p: [int(n) for n in p[0].split("iOS-")[-1].split("-") if n.isdigit()]
+          ios.sort(key=key)
+          pick=[p for p in ios if p[1]["name"]=="iPhone 17 Pro Max"] or [p for p in ios if "iPhone" in p[1]["name"]]
+          print(pick[-1][1]["udid"])
+          print(pick[-1][0], pick[-1][1]["name"], file=sys.stderr)')
+          echo "DEST=platform=iOS Simulator,id=$UDID" >> "$GITHUB_ENV"
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          echo "::notice title=Simulator::$UDID"
+
+      - name: Generate project
+        run: |
+          brew install xcodegen >/dev/null
+          xcodegen generate
+          mkdir -p build
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing -project LiquidFinance.xcodeproj -scheme LiquidFinance -destination "$DEST" \
+            -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/build.log | xcbeautify --quiet \
+            || { scripts/annotate.sh build/build.log "Compile error"; exit 1; }
+
+      - name: Tests
+        id: tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building -project LiquidFinance.xcodeproj -scheme LiquidFinance -destination "$DEST" \
+            -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/test.log | xcbeautify \
+            || { scripts/annotate.sh build/test.log "Test failure"; exit 1; }
+
+      - name: Screenshots
+        continue-on-error: true
+        run: scripts/screenshots.sh build/dd/Build/Products/Debug-iphonesimulator/LiquidFinance.app build/out
+
+      - name: Archive
+        run: |
+          set -o pipefail
+          xcodebuild archive -project LiquidFinance.xcodeproj -scheme LiquidFinance -configuration Release \
+            -destination "generic/platform=iOS" -archivePath build/LiquidFinance.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee build/archive.log | xcbeautify --quiet \
+            || { scripts/annotate.sh build/archive.log "Archive error"; exit 1; }
+          scripts/package.sh build/LiquidFinance.xcarchive "$PWD/build/out"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=ios-latest
+          gh release delete "$TAG" --yes --cleanup-tag -R "$GITHUB_REPOSITORY" || true
+          git push origin ":refs/tags/$TAG" 2>/dev/null || true
+          printf '%s\n' "Сборка №${GITHUB_RUN_NUMBER} · ${GITHUB_SHA::7}" "" \
+            "**LiquidFinance.ipa** — полная версия с виджетом." \
+            "**LiquidFinance-lite.ipa** — без виджета (если 3uTools не может подписать расширение)." "" \
+            "Установка: 3uTools → Toolbox → IPA Signature → Apple ID → установить на iPhone." > build/notes.md
+          gh release create "$TAG" build/out/*.ipa build/out/*.png --prerelease --target "$GITHUB_SHA" \
+            --title "Финансы для iPhone · сборка ${GITHUB_RUN_NUMBER}" --notes-file build/notes.md -R "$GITHUB_REPOSITORY"
+          echo "::notice title=Release::https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: LiquidFinance
+          path: |
+            ios/build/out
+            ios/build/*.log
+          retention-days: 14
+
+      - name: Tests result
+        if: steps.tests.outcome == 'failure'
+        run: exit 1
