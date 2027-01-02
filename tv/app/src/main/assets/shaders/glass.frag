@@ -41,6 +41,8 @@ void main() {
     }
     float grey = dot(c, vec3(0.299, 0.587, 0.114));
     c = mix(vec3(grey), c, 1.35);
+    // A broadcast can be as bright as it likes; the names on the dial still have to read.
+    c *= 1.0 - 0.34 * uLive;
     c = c * (0.78 + 0.28 * glow) + 0.050 + 0.055 * glow;
 
     // Two soft highlights that wander slowly round the rim, as if the light were moving.

@@ -155,6 +155,12 @@ public class HomeActivity extends Activity implements World.Host {
     // ---- life cycle --------------------------------------------------------------------------
 
     @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        Screen.fit(this, base);
+    }
+
+    @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         density = getResources().getDisplayMetrics().density;

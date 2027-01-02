@@ -70,6 +70,12 @@ public class WebActivity extends Activity implements Choreographer.FrameCallback
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        Screen.fit(this, base);
+    }
+
+    @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

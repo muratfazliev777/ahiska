@@ -105,7 +105,7 @@ final class TunerWorld extends World {
             c.save();
             c.translate(cx + dp(RADIUS) * (float) Math.sin(angle), dp(TOP + 70));
             c.scale(turned * grow, grow);
-            label.draw(c, items.get(i).title, 0, 0, turned * turned * (0.55f + 0.45f * close), dp(138));
+            label.draw(c, items.get(i).title, 0, 0, turned * turned * (0.68f + 0.32f * close), dp(138));
             c.restore();
         }
         c.restore();
