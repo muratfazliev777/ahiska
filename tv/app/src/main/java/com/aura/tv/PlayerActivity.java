@@ -38,7 +38,7 @@ public class PlayerActivity extends Activity {
     private static final String INDEX = "index";
     private static final long STEP_MS = 10_000;
     private static final long END_MS = 60_000;
-    private static final int RETRIES = 2;
+    private static final int RETRIES = 4;
 
     private PlayerView view;
     private TextView banner;
@@ -165,18 +165,25 @@ public class PlayerActivity extends Activity {
 
     private void play() {
         failures = 0;
+        view.removeCallbacks(retry);
         announce(title(), false);
         player.setMediaItem(MediaItem.fromUri(uri), live() ? C.TIME_UNSET : positions().getLong(uri.toString(), 0));
         player.prepare();
         player.play();
     }
 
+    private final Runnable retry = () -> {
+        if (player == null || player.getPlaybackState() != Player.STATE_IDLE) return;
+        if (live()) player.seekToDefaultPosition();
+        player.prepare();
+    };
+
     private void failed(PlaybackException e) {
         boolean network = e.errorCode >= 2000 && e.errorCode < 3000;
         boolean behind = e.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW;
         if ((network || behind) && failures++ < RETRIES) {
-            if (live()) player.seekToDefaultPosition();
-            player.prepare();
+            // Give a Wi-Fi hiccup a few seconds to pass instead of burning every try at once.
+            view.postDelayed(retry, behind ? 0 : failures * 1000L);
             return;
         }
         announce(live() ? getString(R.string.channel_down, title())
@@ -205,6 +212,7 @@ public class PlayerActivity extends Activity {
             else edit.putLong(uri.toString(), position);
             edit.apply();
         }
+        view.removeCallbacks(retry);
         view.setPlayer(null);
         player.release();
         player = null;

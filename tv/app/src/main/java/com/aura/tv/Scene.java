@@ -213,6 +213,9 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
         long now = SystemClock.elapsedRealtime();
         float dt = Math.max(0.001f, (now - lastFrame) / 1000f);
         lastFrame = now;
+        // A TV sleeps without closing anything, so this runs for weeks, and a float then grows too
+        // coarse for smooth motion. Start over while hidden, or failing that every few hours.
+        if (now - started > (dt > 1 ? 10 : 180) * 60_000L) started = now;
         watchSpeed(dt);
         takeWishes(dt);
         advancePhotos(now, dt);
@@ -411,7 +414,9 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     private void view(int program, String name, Slide s, long now) {
-        float t = (now - s.since) / (SHOW_MS + 6000f);
+        // Clamped: after a long film the clock has run far past this slide, and the camera
+        // must not wander off the edge of the photograph while the next one loads.
+        float t = Math.min(1, (now - s.since) / (SHOW_MS + 6000f));
         float scale = s.fromScale + (s.toScale - s.fromScale) * t;
         float room = 1 - scale;
         float x = (s.fromX + (s.toX - s.fromX) * t) * 0.7f + 0.15f + parallax.value * 0.12f;

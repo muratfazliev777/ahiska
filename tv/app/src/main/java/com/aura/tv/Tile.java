@@ -103,6 +103,11 @@ final class Tile extends FrameLayout {
         big.setGravity(Gravity.CENTER);
         big.setMaxLines(2);
         big.setPadding(px(10), 0, px(10), 0);
+        // A long name shrinks to fit: it must never be split in the middle of a word.
+        float widest = 0;
+        for (String word : title.split(" ")) widest = Math.max(widest, big.getPaint().measureText(word));
+        float room = px(WIDTH - 22);
+        if (widest > room) big.setTextSize(TypedValue.COMPLEX_UNIT_PX, big.getTextSize() * room / widest);
         card.addView(big, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
     }
 

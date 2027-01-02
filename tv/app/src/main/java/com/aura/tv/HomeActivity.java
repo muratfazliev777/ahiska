@@ -118,6 +118,7 @@ public class HomeActivity extends Activity implements Tile.Host {
     private List<File> movieFiles = new ArrayList<>();
     private long weatherAt;
     private volatile boolean checking;
+    private boolean connected;
     private boolean entered;
     /** Whether the viewer has pressed anything since the page was built. */
     private boolean steered;
@@ -150,7 +151,22 @@ public class HomeActivity extends Activity implements Tile.Host {
     private final ConnectivityManager.NetworkCallback network = new ConnectivityManager.NetworkCallback() {
         @Override
         public void onAvailable(Network network) {
-            main.post(HomeActivity.this::refreshOnline);
+            // After power-on the page is built long before Wi-Fi is up.
+            onMain(() -> {
+                connected = true;
+                refreshOnline();
+                for (Catalog.Item f : catalog.films) {
+                    if (ART.get(f.poster) == null) {
+                        fillFilms();
+                        break;
+                    }
+                }
+            });
+        }
+
+        @Override
+        public void onLost(Network network) {
+            onMain(() -> connected = false);
         }
     };
 
@@ -289,7 +305,7 @@ public class HomeActivity extends Activity implements Tile.Host {
     }
 
     private void refreshOnline() {
-        if (isDestroyed()) return;
+        if (!connected || isDestroyed()) return;
         long now = System.currentTimeMillis();
         if (Math.abs(now - weatherAt) > WEATHER_MS) {
             weatherAt = now;
