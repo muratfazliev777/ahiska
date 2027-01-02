@@ -132,11 +132,18 @@ public class HomeActivity extends Activity {
         registerReceiver(ticks, t);
 
         loadApps();
-        if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) {
-            loadMovies();
-        } else {
-            requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, 1);
-        }
+        if (!canReadFiles()) requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, 1);
+    }
+
+    private boolean canReadFiles() {
+        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Copied files send no broadcast, so look for new films every time the screen comes back. */
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (canReadFiles()) loadMovies();
     }
 
     @Override

@@ -126,7 +126,7 @@ function Backup-Tv {
     $failed | Set-Content (Join-Path $dir 'failed.txt') -Encoding UTF8
     "packages=$($packages.Count) failed=$($failed.Count)" | Set-Content (Join-Path $dir 'complete.txt') -Encoding UTF8
     Say "Готово: приложений $($packages.Count), не скопировалось: $($failed.Count)." Green
-    if ($failed.Count) { Say "Список того, что телевизор не отдал: $(Join-Path $dir 'failed.txt')" Yellow }
+    if ($failed.Count) { Say "Не скопированное обычно - служебные файлы прошивки, закрытые без root. Список: $(Join-Path $dir 'failed.txt')" Yellow }
 }
 
 function Set-Guard([bool]$On) {
@@ -154,6 +154,8 @@ function Install-Aura {
     if ($script:Code -ne 0 -or $out -match 'Failure') {
         throw "Телевизор отказался ставить приложение. Ничего не изменено. Ответ телевизора:`n$out"
     }
+    # Компилируем приложение заранее, чтобы экран и плеер открывались без раскачки.
+    $null = Tv "cmd package compile -m speed -f $App"
     $null = Tv "cmd package set-home-activity --user 0 $HomeActivity"
     Set-Guard $true
     $null = Tv "am start -n $HomeActivity"
