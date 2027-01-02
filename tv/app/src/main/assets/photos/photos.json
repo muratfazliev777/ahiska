@@ -1,0 +1,159 @@
+[
+ {
+  "file": "suleymaniye.jpg",
+  "city": "Стамбул",
+  "place": "Мечеть Сулеймание вечером",
+  "credit": "Diego Delso, CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Mezquita_de_Solimán,_Estambul,_Turquía,_2024-09-28,_DD_147-149_HDR.jpg",
+  "gulls": 5,
+  "waterline": 0.82,
+  "water": 0.8
+ },
+ {
+  "file": "kaputas.jpg",
+  "city": "Анталия",
+  "place": "Пляж Капуташ",
+  "credit": "Alexander van Loon, CC BY-SA 2.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Kaputaş_Plajı_(with_D5100).jpg",
+  "waterline": 0.25,
+  "water": 0.6
+ },
+ {
+  "file": "sumela.jpg",
+  "city": "Трабзон",
+  "place": "Монастырь Сумела",
+  "credit": "Hamdigumus, CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Sümela_Manastırı_2014-3.jpg",
+  "mist": 0.7,
+  "mistHeight": 0.25
+ },
+ {
+  "file": "zilkale.jpg",
+  "city": "Карадениз",
+  "place": "Замок Зилькале, горы у Чёрного моря",
+  "credit": "Arif miletli, CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Zil_Kale'de_sonbahar_renkleri.jpg",
+  "petals": 8,
+  "mist": 0.35,
+  "mistHeight": 0.3
+ },
+ {
+  "file": "blue-mosque.jpg",
+  "city": "Стамбул",
+  "place": "Двор Голубой мечети",
+  "credit": "Benh LIEU SONG (Flickr), CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Blue_Mosque_Courtyard_Dusk_Wikimedia_Commons.jpg",
+  "petals": 14,
+  "gulls": 3
+ },
+ {
+  "file": "konyaalti.jpg",
+  "city": "Анталия",
+  "place": "Пляж Коньяалты",
+  "credit": "Esginmurat, CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Falezlerden_Antalya_Konyaaltı_Plajına_doğru_bir_görünüm.jpg",
+  "gulls": 3,
+  "waterline": 0.42,
+  "water": 0.5
+ },
+ {
+  "file": "uzungol-mist.jpg",
+  "city": "Трабзон",
+  "place": "Озеро Узунгёль в тумане",
+  "credit": "Caglasenn, CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Trabzon_uzungöl_cami.jpg",
+  "mist": 0.8,
+  "mistHeight": 0.35,
+  "waterline": 0.9,
+  "water": 1
+ },
+ {
+  "file": "karagol-boat.jpg",
+  "city": "Карадениз",
+  "place": "Лодка на озере Карагёль",
+  "credit": "Oytun Babür Özen, CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Small_boat_on_the_foggy_lake.jpg",
+  "mist": 0.6,
+  "mistHeight": 0.3
+ },
+ {
+  "file": "sultanahmet.jpg",
+  "city": "Стамбул",
+  "place": "Голубая мечеть на закате",
+  "credit": "Moonik, CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Exterior_of_Sultan_Ahmed_I_Mosque_in_Istanbul,_Turkey_002.jpg",
+  "gulls": 6,
+  "petals": 8
+ },
+ {
+  "file": "antalya-harbour.jpg",
+  "city": "Анталия",
+  "place": "Старая гавань",
+  "credit": "Mike like0708, CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Antalya_bay_west.jpg",
+  "gulls": 4,
+  "waterline": 0.5,
+  "water": 0.5
+ },
+ {
+  "file": "uzungol.jpg",
+  "city": "Трабзон",
+  "place": "Озеро Узунгёль",
+  "credit": "Siraj Almogrby, CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Trabzon_,_Uzungöl_Lake_,_By_\"_Siraj_Almogarbe_\".jpg",
+  "mist": 0.25,
+  "mistHeight": 0.2,
+  "waterline": 0.68,
+  "water": 0.7
+ },
+ {
+  "file": "karagol.jpg",
+  "city": "Карадениз",
+  "place": "Озеро Карагёль, Борчка",
+  "credit": "Endersenkaya, CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Borcka_in_Watercolour_01.jpg",
+  "waterline": 0.6,
+  "water": 0.9
+ },
+ {
+  "file": "ferry.jpg",
+  "city": "Стамбул",
+  "place": "Паром у причала Каракёй",
+  "credit": "Arild Vågen, CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Karaköy_Mars_2013_02.jpg",
+  "gulls": 7,
+  "waterline": 0.76,
+  "water": 0.45
+ },
+ {
+  "file": "taurus.jpg",
+  "city": "Анталия",
+  "place": "Горы Тавр над заливом",
+  "credit": "Dosseman, CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Antalya_View_across_the_bay_in_2012_91.jpg",
+  "gulls": 4,
+  "waterline": 0.75,
+  "water": 0.8
+ },
+ {
+  "file": "faroz.jpg",
+  "city": "Трабзон",
+  "place": "Чёрное море у Фароза",
+  "credit": "Sezer Şahin, CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Faroz,_Trabzon.jpg",
+  "gulls": 5,
+  "waterline": 0.58,
+  "water": 0.8
+ },
+ {
+  "file": "karagol-summer.jpg",
+  "city": "Карадениз",
+  "place": "Лето на Карагёле",
+  "credit": "Alperertubey, CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Borçka_Karagöl'de_Kayık_Sefası.jpg",
+  "waterline": 0.62,
+  "water": 0.5,
+  "mist": 0.3,
+  "mistHeight": 0.2
+ }
+]

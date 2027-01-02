@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Aura TV</string>
-    <string name="guard_name">Aura TV: кнопка «Домой»</string>
-    <string name="guard_description">Открывает Aura TV по кнопке «Домой» вместо заводского экрана. Содержимое экрана не читает.</string>
-    <string name="favorites">Избранное</string>
+    <string name="app_name">Аура ТВ</string>
+    <string name="guard_name">Аура ТВ: кнопка «Домой»</string>
+    <string name="guard_description">Открывает Аура ТВ по кнопке «Домой» вместо заводского экрана. Содержимое экрана не читает.</string>
     <string name="movies">Мои фильмы</string>
     <string name="apps">Все приложения</string>
     <string name="system">Телевизор</string>
@@ -19,5 +18,11 @@
     <string name="uninstall">Удалить</string>
     <string name="cannot_open">Не удалось открыть</string>
     <string name="cannot_play">Не удалось воспроизвести: %1$s</string>
-    <string name="hint">Удерживай ОК на плитке, чтобы открыть меню</string>
+    <string name="town">Кант</string>
+    <string name="films">Классика кино и мультфильмы</string>
+    <string name="online">Бесплатно в интернете</string>
+    <string name="next_photo">Сменить фон</string>
+    <string name="photo_credit">Фото: %1$s</string>
+    <string name="channel_down">%1$s: нет сигнала. Вверх или вниз — другой канал, ОК — повторить</string>
+    <string name="no_browser">На телевизоре нет компонента для показа сайтов (Android System WebView)</string>
 </resources>

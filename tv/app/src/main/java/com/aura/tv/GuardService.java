@@ -19,6 +19,7 @@ import java.util.Set;
 public class GuardService extends AccessibilityService {
     private static final int MAX_LAUNCHES = 6;
     private static final long WINDOW_MS = 10_000;
+    private static final long BOOT_MS = 3 * 60_000;
 
     /** Set while the user has deliberately opened the stock home screen. */
     static volatile boolean allowStock;
@@ -37,6 +38,8 @@ public class GuardService extends AccessibilityService {
                 stockHomes.add(new ComponentName(a.packageName, a.targetActivity).flattenToString());
             }
         }
+        // While the TV starts, its own home screen comes up before this service is there to see it.
+        if (SystemClock.elapsedRealtime() < BOOT_MS) openHome();
     }
 
     @Override

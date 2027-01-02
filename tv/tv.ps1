@@ -1,10 +1,10 @@
 ﻿<#
-  Aura TV: бэкап, установка и откат для телевизора Redmi / Xiaomi по сети.
+  Аура ТВ: бэкап, установка и откат для телевизора Redmi / Xiaomi по сети.
   Запуск из PowerShell на компьютере в той же сети Wi-Fi, что и телевизор:
     powershell -ExecutionPolicy Bypass -File .\tv.ps1
 #>
 param(
-    [ValidateSet('Menu', 'Backup', 'Install', 'NoAds', 'Restore')]
+    [ValidateSet('Menu', 'Backup', 'Install', 'NoAds', 'Dns', 'Restore')]
     [string]$Action = 'Menu',
     [string]$Ip = '192.168.0.103',
     [string]$AdbPath = ''
@@ -16,6 +16,8 @@ $App = 'com.aura.tv'
 $HomeActivity = "$App/.HomeActivity"
 $Guard = "$App/$App.GuardService"
 $DisabledLog = Join-Path $Root 'disabled-packages.txt'
+$DnsLog = Join-Path $Root 'dns-before.txt'
+$AdGuard = 'dns.adguard-dns.com'
 # Только показ рекламы, статистика и рекламные уведомления. Остальное не трогаем.
 $AdPackages = @(
     'com.xiaomi.mitv.advertise',
@@ -73,10 +75,26 @@ function Get-Packages([string]$Flags) {
     return @(Tv "pm list packages $Flags" | Where-Object { $_ -match '^package:' } | ForEach-Object { $_.Substring(8) })
 }
 
+function Get-Setting([string]$Space, [string]$Name) {
+    $value = ((Tv "settings get $Space $Name") -join '').Trim()
+    if ($script:Code -ne 0) { throw "Телевизор не отдал настройку $Name. Ничего не меняю. Ответ: $value" }
+    return $value
+}
+function Put-Setting([string]$Space, [string]$Name, [string]$Value) {
+    if (-not $Value -or $Value -eq 'null') { $null = Tv "settings delete $Space $Name" }
+    else { $null = Tv "settings put $Space $Name $Value" }
+}
+
 function Get-StockHome {
     $lines = Tv 'cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.HOME'
     $homes = @($lines | ForEach-Object { $_.Trim() } |
         Where-Object { $_ -match '^[\w.]+/[\w.$]+$' -and $_ -notmatch "^$([regex]::Escape($App))/" -and $_ -notmatch 'FallbackHome$' })
+    # Если заводских экранов несколько, нужен тот, что стоял при бэкапе.
+    $backup = Get-LatestBackup
+    if ($backup) {
+        $saved = (@(Get-Content (Join-Path $backup.FullName 'home.txt') -Encoding UTF8) -join '').Trim()
+        if ($homes -contains $saved) { return $saved }
+    }
     if ($homes.Count) { return $homes[0] }
     return ''
 }
@@ -130,8 +148,8 @@ function Backup-Tv {
 }
 
 function Set-Guard([bool]$On) {
-    $current = ((Tv 'settings get secure enabled_accessibility_services') -join '').Trim()
-    $list = @($current -split ':' | Where-Object { $_ -and $_ -ne 'null' -and $_ -notlike "$App/*" })
+    $current = Get-Setting 'secure' 'enabled_accessibility_services'
+    $list = @($current -split ':' | Where-Object { $_ -match '^[\w.]+/[\w.$]+$' -and $_ -notlike "$App/*" })
     if ($On) { $list += $Guard }
     if ($list.Count) {
         $null = Tv "settings put secure enabled_accessibility_services $($list -join ':')"
@@ -149,18 +167,23 @@ function Install-Aura {
     }
     $apk = Join-Path $Root 'AuraTV.apk'
     if (-not (Test-Path $apk)) { throw "Рядом со скриптом нет файла AuraTV.apk ($Root)." }
-    Say 'Устанавливаю Aura TV. Если телевизор спросит разрешение, согласись.'
+    Say 'Устанавливаю Аура ТВ. Если телевизор спросит разрешение, согласись.'
     $out = (Adb @('-s', $script:Serial, 'install', '-r', '-g', $apk)) -join "`n"
+    if ($out -match 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|INSTALL_FAILED_VERSION_DOWNGRADE') {
+        Say 'На телевизоре стоит другая сборка Аура ТВ. Снимаю её и ставлю новую.'
+        $null = Adb @('-s', $script:Serial, 'uninstall', $App)
+        $out = (Adb @('-s', $script:Serial, 'install', '-r', '-g', $apk)) -join "`n"
+    }
     if ($script:Code -ne 0 -or $out -match 'Failure') {
-        throw "Телевизор отказался ставить приложение. Ничего не изменено. Ответ телевизора:`n$out"
+        throw "Телевизор отказался ставить приложение. Заводской экран на месте. Ответ телевизора:`n$out"
     }
     # Компилируем приложение заранее, чтобы экран и плеер открывались без раскачки.
     $null = Tv "cmd package compile -m speed -f $App"
     $null = Tv "cmd package set-home-activity --user 0 $HomeActivity"
     Set-Guard $true
     $null = Tv "am start -n $HomeActivity"
-    Say 'Готово. Нажми на пульте «Домой»: должен открыться Aura TV.' Green
-    Say 'Заводской экран остался на месте, он есть в самом низу Aura TV.'
+    Say 'Готово. Нажми на пульте «Домой»: должен открыться Аура ТВ.' Green
+    Say 'Заводской экран остался на месте, он есть в самом низу Аура ТВ.'
 }
 
 function Disable-Ads {
@@ -178,23 +201,66 @@ function Disable-Ads {
     Say "Выключено рекламных служб: $count. Перезагрузи телевизор, чтобы проверить." Green
 }
 
+# Имя, которое телевизор смог превратить в адрес, выглядит так: PING site (1.2.3.4)
+function Resolve-OnTv([string]$Name) {
+    $out = (Tv "ping -c 1 -W 3 $Name 2>&1") -join ' '
+    if ($out -match 'PING \S+ ?\(([0-9a-fA-F.:]+)\)') { return $Matches[1] }
+    return ''
+}
+
+function Undo-Dns {
+    if (-not (Test-Path $DnsLog)) { return }
+    $saved = @(Get-Content $DnsLog)
+    Put-Setting 'global' 'private_dns_specifier' $saved[1]
+    Put-Setting 'global' 'private_dns_mode' $saved[0]
+    if ((Get-Setting 'global' 'private_dns_mode') -eq $saved[0]) { Remove-Item $DnsLog }
+    else { throw 'Не удалось вернуть прежний DNS. Запусти этот пункт ещё раз.' }
+}
+
+function Switch-Dns {
+    if (Test-Path $DnsLog) {
+        Undo-Dns
+        Say 'Фильтр рекламы выключен, DNS как раньше.' Green
+        return
+    }
+    if (-not (Resolve-OnTv 'www.wikipedia.org')) { throw 'На телевизоре нет интернета, фильтр сейчас не проверить. Ничего не изменено.' }
+    $mode = Get-Setting 'global' 'private_dns_mode'
+    $name = Get-Setting 'global' 'private_dns_specifier'
+    @($mode, $name) | Set-Content $DnsLog
+    Put-Setting 'global' 'private_dns_specifier' $AdGuard
+    Put-Setting 'global' 'private_dns_mode' 'hostname'
+    Say 'Проверяю, что интернет работает через фильтр...'
+    for ($i = 0; $i -lt 6; $i++) {
+        Start-Sleep -Seconds 3
+        # Сначала рекламный адрес: фильтр отвечает на него нулями (ping пишет их как 127.0.0.1).
+        if ((Resolve-OnTv 'ad.doubleclick.net') -match '^(0\.0\.0\.0|127\.0\.0\.1|::1?)$' -and (Resolve-OnTv 'www.wikipedia.org')) {
+            Say 'Фильтр рекламы AdGuard DNS включён и проверен.' Green
+            return
+        }
+    }
+    Undo-Dns
+    throw 'Через AdGuard DNS телевизор не заработал (провайдер может его блокировать). Вернул как было.'
+}
+
 function Restore-Tv {
+    Undo-Dns
     if (Test-Path $DisabledLog) {
         foreach ($p in @(Get-Content $DisabledLog | Where-Object { $_ } | Select-Object -Unique)) {
             $null = Tv "pm enable --user 0 $p"
             Say "  включён обратно: $p"
         }
+        if (-not @(Get-Packages '').Count) { throw 'Связь с телевизором оборвалась. Запусти возврат ещё раз.' }
         $still = @(Get-Packages '-d')
         $left = @(Get-Content $DisabledLog | Where-Object { $still -contains $_ } | Select-Object -Unique)
         if ($left.Count) { Say "Не включились: $($left -join ', ')" Yellow } else { Remove-Item $DisabledLog }
     }
     Set-Guard $false
     $stock = Get-StockHome
-    if (-not $stock) { throw 'Не нашёл заводской экран, поэтому Aura TV не удаляю: иначе останешься без главного экрана.' }
+    if (-not $stock) { throw 'Не нашёл заводской экран, поэтому Аура ТВ не удаляю: иначе останешься без главного экрана.' }
     $null = Tv "cmd package set-home-activity --user 0 $stock"
     $null = Tv "am start -n $stock"
     $null = Adb @('-s', $script:Serial, 'uninstall', $App)
-    Say 'Всё возвращено как было. Aura TV удалён.' Green
+    Say 'Всё возвращено как было. Аура ТВ удалён.' Green
 }
 
 trap {
@@ -208,14 +274,16 @@ Connect-Tv
 if ($Action -eq 'Menu') {
     Say ''
     Say '1 - Сделать бэкап'
-    Say '2 - Установить Aura TV'
+    Say '2 - Установить Аура ТВ'
     Say '3 - Выключить рекламные службы'
     Say '4 - Вернуть всё как было'
+    Say '5 - Фильтр рекламы AdGuard DNS: включить или выключить'
     switch (Read-Host 'Номер') {
         '1' { $Action = 'Backup' }
         '2' { $Action = 'Install' }
         '3' { $Action = 'NoAds' }
         '4' { $Action = 'Restore' }
+        '5' { $Action = 'Dns' }
         default { Say 'Ничего не выбрано.'; return }
     }
 }
@@ -223,5 +291,6 @@ switch ($Action) {
     'Backup' { Backup-Tv }
     'Install' { Install-Aura }
     'NoAds' { Disable-Ads }
+    'Dns' { Switch-Dns }
     'Restore' { Restore-Tv }
 }
