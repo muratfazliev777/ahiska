@@ -184,7 +184,7 @@ function Install-Aura {
     # Именно как домашний экран: обычное приложение Android может выгрузить, пока идёт фильм.
     $null = Tv "am start -a android.intent.action.MAIN -c android.intent.category.HOME -n $HomeActivity"
     Say 'Готово. Нажми на пульте «Домой»: должен открыться Аура ТВ.' Green
-    Say 'Заводской экран остался на месте, он есть в самом низу Аура ТВ.'
+    Say 'Заводской экран остался на месте, он есть в Аура ТВ, раздел «Телевизор» справа на полке.'
 }
 
 function Disable-Ads {
