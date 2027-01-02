@@ -33,6 +33,7 @@ import java.util.List;
 /** Plays a film, remembering where it was stopped, or live channels that up and down switch between. */
 @OptIn(markerClass = UnstableApi.class)
 public class PlayerActivity extends Activity {
+    static final String LAST_CHANNEL = "last_channel";
     private static final String TITLES = "titles";
     private static final String URLS = "urls";
     private static final String INDEX = "index";
@@ -167,6 +168,7 @@ public class PlayerActivity extends Activity {
         failures = 0;
         view.removeCallbacks(retry);
         announce(title(), false);
+        if (live()) getSharedPreferences("home", MODE_PRIVATE).edit().putString(LAST_CHANNEL, urls[index]).apply();
         player.setMediaItem(MediaItem.fromUri(uri), live() ? C.TIME_UNSET : positions().getLong(uri.toString(), 0));
         player.prepare();
         player.play();

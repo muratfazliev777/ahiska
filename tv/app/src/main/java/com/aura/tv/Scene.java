@@ -2,6 +2,8 @@ package com.aura.tv;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.SurfaceTexture;
+import android.opengl.GLES11Ext;
 import android.opengl.GLES30;
 import android.opengl.GLSurfaceView;
 import android.os.Handler;
@@ -9,6 +11,7 @@ import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Choreographer;
+import android.view.Surface;
 import android.view.View;
 
 import java.io.IOException;
@@ -20,6 +23,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -33,10 +37,41 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
         void onPhoto(Photos.Photo photo);
     }
 
+    /** Receives a surface for video, again if the graphics context had to be rebuilt. */
+    interface OnSurface {
+        void onSurface(Surface surface);
+    }
+
+    /** How the backdrop should look; the scene eases towards it. */
+    static final class Look {
+        /** 0: the bare photograph, 1: lights down behind a stage. */
+        float depth;
+        float parallax;
+        /** 1 shows the live picture in place of the photograph. */
+        float live;
+        int tint;
+        float tintStrength;
+        float clockAlpha, clockX, clockY;
+
+        void copy(Look l) {
+            depth = l.depth;
+            parallax = l.parallax;
+            live = l.live;
+            tint = l.tint;
+            tintStrength = l.tintStrength;
+            clockAlpha = l.clockAlpha;
+            clockX = l.clockX;
+            clockY = l.clockY;
+        }
+    }
+
     private static final String TAG = "AuraScene";
     private static final int MAX_GLASS = 64;
     private static final long SHOW_MS = 45_000;
     private static final float FADE_S = 2.6f;
+    /** When the viewer asked for the next photograph, waiting would feel like a fault. */
+    private static final float QUICK_FADE_S = 0.9f;
+    private static final int LIVE_W = 1280, LIVE_H = 720;
     private static final int ROWS_PER_FRAME = 72;
 
     /** What the interface wants drawn; written by the main thread, copied by the render thread. */
@@ -45,7 +80,7 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
     private int wantedCount;
     private final Glass wantedFocus = new Glass();
     private int wantedFocusId;
-    private float wantedDepth, wantedParallax;
+    private final Look wantedLook = new Look(), look = new Look();
 
     private final Glass[] glass = glassPool();
     private int glassCount;
@@ -55,6 +90,8 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
     private final Spring left = new Spring(), right = new Spring(), top = new Spring(), bottom = new Spring();
     private final Spring depth = new Spring(), parallax = new Spring(), focusAlpha = new Spring();
     private final Spring focusRadius = new Spring();
+    private final float[] tint = new float[4];
+    private float live;
 
     private final List<Photos.Photo> photos;
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
@@ -78,11 +115,26 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
     private Slide current, next;
     private float mix;
     private boolean loading;
-    private volatile boolean skip;
+    private volatile int skip;
+    private float fadeSeconds = FADE_S;
     private int index;
     private Bitmap uploading, uploadingSoft;
     private ByteBuffer pixels;
     private int uploadedRows;
+
+    /** The digits of the clock as distance fields: the time shown and the time it is turning into. */
+    private ClockFace face, turning;
+    private int faceTexture, turningTexture;
+    private float morph;
+    private int digitsProgram;
+
+    private OnSurface onSurface;
+    private int liveProgram, softenProgram, videoTexture;
+    private SurfaceTexture video;
+    private final AtomicInteger freshFrames = new AtomicInteger();
+    private final int[] liveTextures = new int[2], liveTargets = new int[2];
+    private final float[] turn = new float[16];
+    private int surfaceW, surfaceH;
 
     private final Random shapes = new Random(7);
     private final float[][] gulls = new float[7][];
@@ -137,19 +189,42 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
     // ---- called from the main thread ---------------------------------------------------------
 
     /** @param focusId identifies the focused view, so that scrolling moves the lens without lag. */
-    void show(Glass[] panels, int count, Glass focused, int focusId, float depth, float parallax) {
+    void show(Glass[] panels, int count, Glass focused, int focusId, Look look) {
         synchronized (lock) {
             wantedCount = Math.min(count, MAX_GLASS);
             for (int i = 0; i < wantedCount; i++) wanted[i].copy(panels[i]);
             wantedFocus.copy(focused);
             wantedFocusId = focusId;
-            wantedDepth = depth;
-            wantedParallax = parallax;
+            wantedLook.copy(look);
         }
     }
 
-    void nextPhoto() {
-        skip = true;
+    /** @param step 1 for the next photograph, -1 for the one before. */
+    void turnPhoto(int step) {
+        skip = step;
+    }
+
+    /** Shows this time; the digits on screen melt into it. */
+    void setClock(ClockFace next) {
+        queueEvent(() -> {
+            if (face == null) {
+                face = next;
+                if (glassProgram != 0) faceTexture = upload(next, faceTexture);
+            } else {
+                if (turning != null) finishTurning();
+                turning = next;
+                turningTexture = upload(next, turningTexture);
+                morph = 0;
+            }
+        });
+    }
+
+    /** Opens a surface for live pictures. The answer arrives on the main thread. */
+    void openLive(OnSurface listener) {
+        queueEvent(() -> {
+            onSurface = listener;
+            if (glassProgram != 0) createLive();
+        });
     }
 
     int photoIndex() {
@@ -192,7 +267,18 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
         int[] id = new int[1];
         GLES30.glGenVertexArrays(1, id, 0);
         vao = id[0];
+        digitsProgram = program(shader("glass.vert"), scene + shader("digits.frag"));
+        liveProgram = program(shader("photo.vert"), shader("live.frag"));
+        softenProgram = program(shader("photo.vert"), shader("soften.frag"));
         noise = noiseTexture();
+        faceTexture = turningTexture = 0;
+        if (turning != null) {
+            face = turning;
+            turning = null;
+        }
+        if (face != null) faceTexture = upload(face, 0);
+        live = 0;
+        createLive();
         // A new context has lost every texture, so start over from the same photograph.
         current = next = null;
         mix = 0;
@@ -203,6 +289,8 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     @Override
     public void onSurfaceChanged(GL10 unused, int w, int h) {
+        surfaceW = w;
+        surfaceH = h;
         GLES30.glViewport(0, 0, w, h);
         viewW = Math.max(1, getWidth());
         viewH = Math.max(1, getHeight());
@@ -219,6 +307,7 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
         watchSpeed(dt);
         takeWishes(dt);
         advancePhotos(now, dt);
+        takeLiveFrame();
 
         GLES30.glClearColor(0.03f, 0.04f, 0.07f, 1);
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
@@ -235,6 +324,7 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
         drawPetals(time);
         drawGulls(time);
 
+        drawClock(now, time, dt);
         useScene(glassProgram, now, time);
         for (int i = 0; i < glassCount; i++) drawGlass(glass[i]);
         if (focusAlpha.value > 0.01f) drawGlass(focus);
@@ -288,8 +378,9 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
                 bottom.snap(bottom.target);
                 focusRadius.snap(focusRadius.target);
             }
-            depth.target = wantedDepth;
-            parallax.target = wantedParallax;
+            look.copy(wantedLook);
+            depth.target = look.depth;
+            parallax.target = look.parallax;
         }
         // The focused tile is scrolling: carry the lens along with it exactly.
         left.value += dx;
@@ -305,8 +396,13 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
         bottom.step(dt, goingDown ? 420 : 210, 0.84f);
         focusRadius.step(dt, 300, 1);
         focusAlpha.step(dt, 160, 1);
-        depth.step(dt, 70, 1);
+        depth.step(dt, 46, 1);
         parallax.step(dt, 22, 1);
+        // A picture appears gently and leaves at once, before the next channel can be mixed up with it.
+        live = look.live > live ? Math.min(look.live, live + dt / 0.9f) : Math.max(look.live, live - dt / 0.3f);
+        float ease = Math.min(1, dt * 3.5f);
+        for (int i = 0; i < 3; i++) tint[i] += ((look.tint >> (16 - 8 * i) & 255) / 255f - tint[i]) * ease;
+        tint[3] += (look.tintStrength - tint[3]) * ease;
         focus.cx = (left.value + right.value) / 2;
         focus.cy = (top.value + bottom.value) / 2;
         focus.halfW = Math.max(4, (right.value - left.value) / 2);
@@ -322,7 +418,7 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (uploading != null) uploadSome(now);
         if (current == null) return;
         if (mix > 0) {
-            mix = Math.min(1, mix + dt / FADE_S);
+            mix = Math.min(1, mix + dt / fadeSeconds);
             if (mix >= 1) {
                 GLES30.glDeleteTextures(2, new int[]{current.sharp, current.soft}, 0);
                 current = next;
@@ -337,9 +433,10 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
             Photos.Photo p = next.photo;
             post(() -> onPhoto.onPhoto(p));
         } else if (!loading && uploading == null && photos.size() > 1
-                && (skip || now - current.since > SHOW_MS)) {
-            skip = false;
-            index = (index + 1) % photos.size();
+                && (skip != 0 || now - current.since > SHOW_MS)) {
+            fadeSeconds = skip != 0 ? QUICK_FADE_S : FADE_S;
+            index = Math.floorMod(index + (skip < 0 ? -1 : 1), photos.size());
+            skip = 0;
             load(index);
         }
     }
@@ -443,12 +540,119 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
         GLES30.glUniform1f(at(program, "uTime"), time);
         GLES30.glUniform1f(at(program, "uDepth"), Math.max(0, Math.min(1, depth.value)));
         GLES30.glUniform2f(at(program, "uSize"), viewW, viewH);
+        bind(program, "uLivePic", 5, liveTextures[0]);
+        bind(program, "uLiveSoft", 6, liveTextures[1]);
+        GLES30.glUniform1f(at(program, "uLive"), live * live * (3 - 2 * live));
+        GLES30.glUniform4f(at(program, "uTint"), tint[0], tint[1], tint[2], tint[3]);
+    }
+
+    // ---- the clock ---------------------------------------------------------------------------
+
+    private static int upload(ClockFace f, int texture) {
+        if (texture == 0) texture = texture(GLES30.GL_CLAMP_TO_EDGE);
+        else GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture);
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RG16F, f.width, f.height, 0,
+                GLES30.GL_RG, GLES30.GL_FLOAT, f.distances);
+        return texture;
+    }
+
+    private void finishTurning() {
+        int spare = faceTexture;
+        face = turning;
+        faceTexture = turningTexture;
+        turning = null;
+        turningTexture = spare;
+        morph = 0;
+    }
+
+    private void drawClock(long now, float time, float dt) {
+        if (face == null) return;
+        if (turning != null) {
+            morph += dt / 1.3f;
+            if (morph >= 1) finishTurning();
+        }
+        if (look.clockAlpha < 0.01f) return;
+        useScene(digitsProgram, now, time);
+        bind(digitsProgram, "uFaceA", 7, faceTexture);
+        bind(digitsProgram, "uFaceB", 8, turning != null ? turningTexture : faceTexture);
+        GLES30.glUniform1f(at(digitsProgram, "uMorph"), morph * morph * (3 - 2 * morph));
+        GLES30.glUniform1f(at(digitsProgram, "uAlpha"), look.clockAlpha);
+        GLES30.glUniform1f(at(digitsProgram, "uLens"), face.lens);
+        GLES30.glUniform1f(at(digitsProgram, "uMargin"), 0);
+        GLES30.glUniform4f(at(digitsProgram, "uRect"), look.clockX, look.clockY, face.halfW, face.halfH);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    // ---- live pictures -----------------------------------------------------------------------
+
+    private void createLive() {
+        if (onSurface == null) return;
+        if (video != null) video.release();
+        videoTexture = externalTexture();
+        for (int i = 0; i < 2; i++) {
+            int w = i == 0 ? LIVE_W : LIVE_W / 8, h = i == 0 ? LIVE_H : LIVE_H / 8;
+            liveTextures[i] = texture(GLES30.GL_CLAMP_TO_EDGE);
+            GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_RGBA8, w, h);
+            int[] id = new int[1];
+            GLES30.glGenFramebuffers(1, id, 0);
+            liveTargets[i] = id[0];
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, id[0]);
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                    GLES30.GL_TEXTURE_2D, liveTextures[i], 0);
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        video = new SurfaceTexture(videoTexture);
+        video.setDefaultBufferSize(LIVE_W, LIVE_H);
+        freshFrames.set(0);
+        video.setOnFrameAvailableListener(t -> freshFrames.incrementAndGet());
+        Surface surface = new Surface(video);
+        OnSurface listener = onSurface;
+        post(() -> listener.onSurface(surface));
+    }
+
+    /** Copies the newest video frame, and a blurred miniature of it, to where the glass can read it. */
+    private void takeLiveFrame() {
+        if (video == null || freshFrames.getAndSet(0) == 0) return;
+        video.updateTexImage();
+        video.getTransformMatrix(turn);
+        GLES30.glDisable(GLES30.GL_BLEND);
+        GLES30.glBindVertexArray(vao);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, liveTargets[0]);
+        GLES30.glViewport(0, 0, LIVE_W, LIVE_H);
+        GLES30.glUseProgram(liveProgram);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexture);
+        GLES30.glUniform1i(at(liveProgram, "uVideo"), 0);
+        GLES30.glUniformMatrix4fv(at(liveProgram, "uTurn"), 1, false, turn, 0);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, liveTargets[1]);
+        GLES30.glViewport(0, 0, LIVE_W / 8, LIVE_H / 8);
+        GLES30.glUseProgram(softenProgram);
+        bind(softenProgram, "uVideo", 0, liveTextures[0]);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        GLES30.glViewport(0, 0, surfaceW, surfaceH);
+    }
+
+    private static int externalTexture() {
+        int[] id = new int[1];
+        GLES30.glGenTextures(1, id, 0);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, id[0]);
+        for (int[] p : new int[][]{{GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR},
+                {GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR},
+                {GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE},
+                {GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE}}) {
+            GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, p[0], p[1]);
+        }
+        return id[0];
     }
 
     // ---- glass, birds, petals ----------------------------------------------------------------
 
     private void drawGlass(Glass g) {
-        float margin = 110;
+        // Small drops cast small shadows, and there may be dozens of them.
+        float margin = Math.max(44, Math.min(110, g.halfH * 0.8f));
         if (g.alpha <= 0.01f || g.cy + g.halfH + margin < 0 || g.cy - g.halfH - margin > viewH
                 || g.cx + g.halfW + margin < 0 || g.cx - g.halfW - margin > viewW) return;
         GLES30.glUniform4f(at(glassProgram, "uRect"), g.cx, g.cy, g.halfW, g.halfH);
@@ -464,7 +668,7 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
     private void drawGulls(float time) {
         int count = (next != null ? next : current).photo.gulls;
         gullAlpha = towards(gullAlpha, count > 0 ? 1 : 0);
-        float alpha = gullAlpha * (1 - depth.value);
+        float alpha = gullAlpha * (1 - depth.value) * (1 - live);
         if (alpha < 0.01f) return;
         GLES30.glUseProgram(gullProgram);
         GLES30.glUniform2f(at(gullProgram, "uSize"), viewW, viewH);
@@ -490,7 +694,7 @@ final class Scene extends GLSurfaceView implements GLSurfaceView.Renderer {
     private void drawPetals(float time) {
         int count = (next != null ? next : current).photo.petals;
         petalAlpha = towards(petalAlpha, count > 0 ? 1 : 0);
-        float alpha = petalAlpha * (1 - 0.75f * depth.value);
+        float alpha = petalAlpha * (1 - 0.6f * depth.value) * (1 - live);
         if (alpha < 0.01f) return;
         GLES30.glUseProgram(petalProgram);
         GLES30.glUniform2f(at(petalProgram, "uSize"), viewW, viewH);

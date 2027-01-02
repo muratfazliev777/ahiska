@@ -8,6 +8,9 @@ uniform vec2 uWaterA, uWaterB; // x = waterline (0..1 from the top), y = strengt
 uniform vec2 uMistA, uMistB;   // x = height where mist gathers, y = strength
 uniform float uMix, uTime, uDepth;
 uniform vec2 uSize;
+uniform sampler2D uLivePic, uLiveSoft; // the channel being tuned to, once it has a picture
+uniform float uLive;
+uniform vec4 uTint;            // light cast by whatever is on stage: colour, strength
 
 vec3 one(sampler2D sharp, sampler2D soft, vec4 view, vec2 water, vec2 mist, vec2 uv, float blur) {
     vec2 p = uv * view.zw + view.xy;
@@ -28,14 +31,23 @@ vec3 one(sampler2D sharp, sampler2D soft, vec4 view, vec2 water, vec2 mist, vec2
     return c;
 }
 
-vec3 photo(vec2 uv, float blur) {
+vec3 still(vec2 uv, float blur) {
     vec3 c;
     if (uMix <= 0.0) c = one(uPhotoA, uSoftA, uViewA, uWaterA, uMistA, uv, blur);
     else if (uMix >= 1.0) c = one(uPhotoB, uSoftB, uViewB, uWaterB, uMistB, uv, blur);
     else c = mix(one(uPhotoA, uSoftA, uViewA, uWaterA, uMistA, uv, blur),
                  one(uPhotoB, uSoftB, uViewB, uWaterB, uMistB, uv, blur), uMix);
-    // Room for white text: darker towards the bottom, and everywhere once scrolled down.
-    float shade = 0.95 - 0.38 * smoothstep(0.30, 1.0, uv.y);
-    shade -= 0.16 * smoothstep(0.55, 1.0, uv.x) * smoothstep(0.30, 0.0, uv.y);
-    return c * mix(shade, 0.40, uDepth);
+    // In the open the photograph is left almost as it was taken; behind a stage the lights go down.
+    float shade = 1.0 - 0.30 * smoothstep(0.55, 1.0, uv.y);
+    c = max(mix(vec3(dot(c, vec3(0.299, 0.587, 0.114))), c, 1.0 + 0.45 * uDepth), 0.0);
+    c *= mix(shade, 0.34 - 0.16 * uv.y, uDepth);
+    vec2 q = (uv - vec2(0.5, 0.42)) * vec2(1.25, 1.5);
+    return c + uTint.rgb * uTint.a * exp(-dot(q, q) * 5.5);
+}
+
+vec3 photo(vec2 uv, float blur) {
+    if (uLive <= 0.0) return still(uv, blur);
+    vec3 v = mix(texture(uLivePic, uv).rgb, texture(uLiveSoft, uv).rgb, blur);
+    v *= 1.0 - 0.55 * smoothstep(0.45, 1.0, uv.y);
+    return uLive >= 1.0 ? v : mix(still(uv, blur), v, uLive);
 }

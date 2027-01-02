@@ -1,146 +1,26 @@
 [
- {
-  "name": "Космическая прачечная",
-  "note": "2015 · фантастика",
-  "url": "https://archive.org/download/CosmosLaundromatFirstCycle/Cosmos%20Laundromat%20-%20First%20Cycle%20%281080p%29.mp4",
-  "poster": "https://archive.org/services/img/CosmosLaundromatFirstCycle"
- },
- {
-  "name": "Синтел",
-  "note": "2010 · фэнтези",
-  "url": "https://archive.org/download/Sintel/sintel-2048-stereo.mp4",
-  "poster": "https://archive.org/services/img/Sintel"
- },
- {
-  "name": "Стальные слёзы",
-  "note": "2012 · фантастика",
-  "url": "https://archive.org/download/Tears-of-Steel/tears_of_steel_1080p.mp4",
-  "poster": "https://archive.org/services/img/Tears-of-Steel"
- },
- {
-  "name": "Большой Бак Банни",
-  "note": "2008 · мультфильм",
-  "url": "https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4",
-  "poster": "https://archive.org/services/img/BigBuckBunny_124"
- },
- {
-  "name": "Каминандес: Ламы-друзья",
-  "note": "2016 · мультфильм",
-  "url": "https://archive.org/download/CaminandesLlamigos/Caminandes_%20Llamigos-1080p.mp4",
-  "poster": "https://archive.org/services/img/CaminandesLlamigos"
- },
- {
-  "name": "Каминандес: Драма ламы",
-  "note": "2013 · мультфильм",
-  "url": "https://archive.org/download/Caminandes1LlamaDrama/01_llama_drama_1080p.mp4",
-  "poster": "https://archive.org/services/img/Caminandes1LlamaDrama"
- },
- {
-  "name": "Мечта слонов",
-  "note": "2006 · фантастика",
-  "url": "https://archive.org/download/ElephantsDream/ed_1024.mp4",
-  "poster": "https://archive.org/services/img/ElephantsDream"
- },
- {
-  "name": "Броненосец «Потёмкин»",
-  "note": "1925 · С. Эйзенштейн",
-  "url": "https://archive.org/download/BattleshipPotemkin/Battleship_Potemkin_512kb.mp4",
-  "poster": "https://archive.org/services/img/BattleshipPotemkin"
- },
- {
-  "name": "Стачка",
-  "note": "1925 · С. Эйзенштейн",
-  "url": "https://archive.org/download/strike1925/Strike_%281925%29.mp4",
-  "poster": "https://archive.org/services/img/strike1925"
- },
- {
-  "name": "Аэлита",
-  "note": "1924 · фантастика",
-  "url": "https://archive.org/download/aelita-queen-of-mars-1924_202506/Aelita%20Queen%20of%20Mars%20%281924%29.mp4",
-  "poster": "https://archive.org/services/img/aelita-queen-of-mars-1924_202506"
- },
- {
-  "name": "Человек с киноаппаратом",
-  "note": "1929 · Дзига Вертов",
-  "url": "https://archive.org/download/ChelovekskinoapparatomManWithAMovieCamera/Chelovek_s_kino-apparatom_512kb.mp4",
-  "poster": "https://archive.org/services/img/ChelovekskinoapparatomManWithAMovieCamera"
- },
- {
-  "name": "Генерал",
-  "note": "1926 · Бастер Китон",
-  "url": "https://archive.org/download/The_General_Buster_Keaton/The_General.mp4",
-  "poster": "https://archive.org/services/img/The_General_Buster_Keaton"
- },
- {
-  "name": "Пароходный Билл",
-  "note": "1928 · Бастер Китон",
-  "url": "https://archive.org/download/steamboat_bill_ipod/steamboat_bill.mp4",
-  "poster": "https://archive.org/services/img/steamboat_bill_ipod"
- },
- {
-  "name": "Полицейские",
-  "note": "1922 · Бастер Китон",
-  "url": "https://archive.org/download/Cops1922/Cops-v2.mp4",
-  "poster": "https://archive.org/services/img/Cops1922"
- },
- {
-  "name": "Одна неделя",
-  "note": "1920 · Бастер Китон",
-  "url": "https://archive.org/download/OneWeek/One_Week_512kb.mp4",
-  "poster": "https://archive.org/services/img/OneWeek"
- },
- {
-  "name": "Иммигрант",
-  "note": "1917 · Чарли Чаплин",
-  "url": "https://archive.org/download/CC_1917_06_17_TheImmigrant/CC_1917_06_17_TheImmigrant_512kb.mp4",
-  "poster": "https://archive.org/services/img/CC_1917_06_17_TheImmigrant"
- },
- {
-  "name": "Искатель приключений",
-  "note": "1917 · Чарли Чаплин",
-  "url": "https://archive.org/download/CC_1917_10_22_TheAdventurer/CC_1917_10_22_TheAdventurer_512kb.mp4",
-  "poster": "https://archive.org/services/img/CC_1917_10_22_TheAdventurer"
- },
- {
-  "name": "Скетинг-ринк",
-  "note": "1916 · Чарли Чаплин",
-  "url": "https://archive.org/download/CC_1916_12_04_TheRink/CC_1916_12_04_TheRink_512kb.mp4",
-  "poster": "https://archive.org/services/img/CC_1916_12_04_TheRink"
- },
- {
-  "name": "Затерянный мир",
-  "note": "1925 · приключения",
-  "url": "https://archive.org/download/lost_world/lost_world.mp4",
-  "poster": "https://archive.org/services/img/lost_world"
- },
- {
-  "name": "Знак Зорро",
-  "note": "1920 · приключения",
-  "url": "https://archive.org/download/markofzorro-1920/markofzorro.mp4",
-  "poster": "https://archive.org/services/img/markofzorro-1920"
- },
- {
-  "name": "Железная маска",
-  "note": "1929 · приключения",
-  "url": "https://archive.org/download/iron_mask/iron_mask.mp4",
-  "poster": "https://archive.org/services/img/iron_mask"
- },
- {
-  "name": "Багдадский вор",
-  "note": "1924 · сказка",
-  "url": "https://archive.org/download/ThiefOfBagdad1924/ThiefofBagdad1924_512kb.mp4",
-  "poster": "https://archive.org/services/img/ThiefOfBagdad1924"
- },
- {
-  "name": "Носферату",
-  "note": "1922 · ужасы",
-  "url": "https://archive.org/download/Nosferatu_most_complete_version_93_mins./Nosferatu_1922_Symphony_of_Horror_512kb.mp4",
-  "poster": "https://archive.org/services/img/Nosferatu_most_complete_version_93_mins."
- },
- {
-  "name": "Призрак оперы",
-  "note": "1925 · ужасы",
-  "url": "https://archive.org/download/ThePhantomoftheOpera/Phantom_of_the_Opera_512kb.mp4",
-  "poster": "https://archive.org/services/img/ThePhantomoftheOpera"
- }
+  {"name": "Космическая прачечная", "note": "2015 · фантастика", "url": "https://archive.org/download/CosmosLaundromatFirstCycle/Cosmos%20Laundromat%20-%20First%20Cycle%20%281080p%29.mp4", "poster": "https://archive.org/services/img/CosmosLaundromatFirstCycle", "art": "cosmos.jpg"},
+  {"name": "Синтел", "note": "2010 · фэнтези", "url": "https://archive.org/download/Sintel/sintel-2048-stereo.mp4", "poster": "https://archive.org/services/img/Sintel", "art": "sintel.jpg"},
+  {"name": "Стальные слёзы", "note": "2012 · фантастика", "url": "https://archive.org/download/Tears-of-Steel/tears_of_steel_1080p.mp4", "poster": "https://archive.org/services/img/Tears-of-Steel", "art": "tears.jpg"},
+  {"name": "Большой Бак Банни", "note": "2008 · мультфильм", "url": "https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4", "poster": "https://archive.org/services/img/BigBuckBunny_124", "art": "bunny.jpg"},
+  {"name": "Каминандес: Ламы-друзья", "note": "2016 · мультфильм", "url": "https://archive.org/download/CaminandesLlamigos/Caminandes_%20Llamigos-1080p.mp4", "poster": "https://archive.org/services/img/CaminandesLlamigos", "still": true, "art": "llamigos.jpg"},
+  {"name": "Каминандес: Драма ламы", "note": "2013 · мультфильм", "url": "https://archive.org/download/Caminandes1LlamaDrama/01_llama_drama_1080p.mp4", "poster": "https://archive.org/services/img/Caminandes1LlamaDrama", "still": true, "art": "llama.jpg"},
+  {"name": "Мечта слонов", "note": "2006 · фантастика", "url": "https://archive.org/download/ElephantsDream/ed_1024.mp4", "poster": "https://archive.org/services/img/ElephantsDream", "art": "elephants.jpg"},
+  {"name": "Броненосец «Потёмкин»", "note": "1925 · С. Эйзенштейн", "url": "https://archive.org/download/BattleshipPotemkin/Battleship_Potemkin_512kb.mp4", "poster": "https://archive.org/services/img/BattleshipPotemkin", "art": "potemkin.jpg"},
+  {"name": "Стачка", "note": "1925 · С. Эйзенштейн", "url": "https://archive.org/download/strike1925/Strike_%281925%29.mp4", "poster": "https://archive.org/services/img/strike1925", "still": true, "art": "strike.jpg"},
+  {"name": "Аэлита", "note": "1924 · фантастика", "url": "https://archive.org/download/aelita-queen-of-mars-1924_202506/Aelita%20Queen%20of%20Mars%20%281924%29.mp4", "poster": "https://archive.org/services/img/aelita-queen-of-mars-1924_202506", "still": true, "art": "aelita.jpg"},
+  {"name": "Человек с киноаппаратом", "note": "1929 · Дзига Вертов", "url": "https://archive.org/download/ChelovekskinoapparatomManWithAMovieCamera/Chelovek_s_kino-apparatom_512kb.mp4", "poster": "https://archive.org/services/img/ChelovekskinoapparatomManWithAMovieCamera", "still": true, "art": "camera.jpg"},
+  {"name": "Генерал", "note": "1926 · Бастер Китон", "url": "https://archive.org/download/The_General_Buster_Keaton/The_General.mp4", "poster": "https://archive.org/services/img/The_General_Buster_Keaton", "art": "general.jpg"},
+  {"name": "Пароходный Билл", "note": "1928 · Бастер Китон", "url": "https://archive.org/download/steamboat_bill_ipod/steamboat_bill.mp4", "poster": "https://archive.org/services/img/steamboat_bill_ipod", "art": "steamboat.jpg"},
+  {"name": "Полицейские", "note": "1922 · Бастер Китон", "url": "https://archive.org/download/Cops1922/Cops-v2.mp4", "poster": "https://archive.org/services/img/Cops1922", "art": "cops.jpg"},
+  {"name": "Одна неделя", "note": "1920 · Бастер Китон", "url": "https://archive.org/download/OneWeek/One_Week_512kb.mp4", "poster": "https://archive.org/services/img/OneWeek", "art": "one-week.jpg"},
+  {"name": "Иммигрант", "note": "1917 · Чарли Чаплин", "url": "https://archive.org/download/CC_1917_06_17_TheImmigrant/CC_1917_06_17_TheImmigrant_512kb.mp4", "poster": "https://archive.org/services/img/CC_1917_06_17_TheImmigrant", "art": "immigrant.jpg"},
+  {"name": "Искатель приключений", "note": "1917 · Чарли Чаплин", "url": "https://archive.org/download/CC_1917_10_22_TheAdventurer/CC_1917_10_22_TheAdventurer_512kb.mp4", "poster": "https://archive.org/services/img/CC_1917_10_22_TheAdventurer", "art": "adventurer.jpg"},
+  {"name": "Скетинг-ринк", "note": "1916 · Чарли Чаплин", "url": "https://archive.org/download/CC_1916_12_04_TheRink/CC_1916_12_04_TheRink_512kb.mp4", "poster": "https://archive.org/services/img/CC_1916_12_04_TheRink", "art": "rink.jpg"},
+  {"name": "Затерянный мир", "note": "1925 · приключения", "url": "https://archive.org/download/lost_world/lost_world.mp4", "poster": "https://archive.org/services/img/lost_world", "art": "lost-world.jpg"},
+  {"name": "Знак Зорро", "note": "1920 · приключения", "url": "https://archive.org/download/markofzorro-1920/markofzorro.mp4", "poster": "https://archive.org/services/img/markofzorro-1920", "art": "zorro.jpg"},
+  {"name": "Железная маска", "note": "1929 · приключения", "url": "https://archive.org/download/iron_mask/iron_mask.mp4", "poster": "https://archive.org/services/img/iron_mask", "art": "iron-mask.jpg"},
+  {"name": "Багдадский вор", "note": "1924 · сказка", "url": "https://archive.org/download/ThiefOfBagdad1924/ThiefofBagdad1924_512kb.mp4", "poster": "https://archive.org/services/img/ThiefOfBagdad1924", "art": "bagdad.jpg"},
+  {"name": "Носферату", "note": "1922 · ужасы", "url": "https://archive.org/download/Nosferatu_most_complete_version_93_mins./Nosferatu_1922_Symphony_of_Horror_512kb.mp4", "poster": "https://archive.org/services/img/Nosferatu_most_complete_version_93_mins.", "still": true, "art": "nosferatu.jpg"},
+  {"name": "Призрак оперы", "note": "1925 · ужасы", "url": "https://archive.org/download/ThePhantomoftheOpera/Phantom_of_the_Opera_512kb.mp4", "poster": "https://archive.org/services/img/ThePhantomoftheOpera", "art": "phantom.jpg"}
 ]

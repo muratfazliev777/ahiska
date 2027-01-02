@@ -19,7 +19,9 @@ import java.util.concurrent.TimeUnit;
 /** Free TV streamed by the broadcasters themselves, and films that are free to share. */
 final class Catalog {
     static final class Item {
-        final String group, name, note, url, poster;
+        final String group, name, note, url, poster, art;
+        /** Whether the bundled picture is a frame of the film rather than a finished poster. */
+        final boolean still;
 
         Item(JSONObject o) throws JSONException {
             group = o.optString("group");
@@ -27,6 +29,8 @@ final class Catalog {
             note = o.optString("note");
             url = o.getString("url");
             poster = o.optString("poster");
+            art = o.optString("art");
+            still = o.optBoolean("still");
         }
     }
 

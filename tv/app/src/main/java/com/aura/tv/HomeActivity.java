@@ -13,6 +13,7 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.media.ThumbnailUtils;
 import android.media.tv.TvContract;
@@ -27,9 +28,9 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
-import android.util.LruCache;
 import android.util.Size;
 import android.util.TypedValue;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -38,15 +39,18 @@ import android.view.animation.Interpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.TextClock;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -56,82 +60,61 @@ import java.util.TimeZone;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class HomeActivity extends Activity implements Tile.Host {
+/**
+ * The home screen: a few worlds, one on stage at a time, above a small dock. Left and right browse,
+ * Down and Back return to the dock, OK opens. Everything is drawn by the worlds themselves, so the
+ * remote is handled here rather than by the system's focus.
+ */
+public class HomeActivity extends Activity implements World.Host {
     private static final String TAG = "AuraHome";
     private static final TimeZone ZONE = TimeZone.getTimeZone("Asia/Bishkek");
     private static final long WEATHER_MS = 30 * 60_000L;
-    private static final int COLUMNS = 6;
-    private static final int GAP = 16;
-    private static final int SIDE = 50;
+    /** Holding a key moves at a pace the eye can follow. */
+    private static final long REPEAT_MS = 95;
     private static final Interpolator SETTLE = new PathInterpolator(0.16f, 1f, 0.3f, 1f);
-
-    /** A titled block of tiles. Blocks are refilled one by one, so the rest of the page stays put. */
-    private static final class Section {
-        final LinearLayout box;
-        final List<LinearLayout> rows = new ArrayList<>();
-
-        Section(LinearLayout box) {
-            this.box = box;
-        }
-    }
-
-    /** Decoded tile art survives a refill, so returning home never flashes. */
-    private static final class Cached {
-        final Bitmap bitmap;
-        final boolean fill;
-        final int accent;
-
-        Cached(Bitmap bitmap, boolean fill, int accent) {
-            this.bitmap = bitmap;
-            this.fill = fill;
-            this.accent = accent;
-        }
-    }
-
-    private static final LruCache<String, Cached> ART = new LruCache<String, Cached>(40 * 1024) {
-        @Override
-        protected int sizeOf(String key, Cached value) {
-            return value.bitmap.getByteCount() / 1024;
-        }
-    };
+    private static final int HOME = 0, CINEMA = 1, TUNER = 2, APPS = 3, SYSTEM = 4;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(3);
     private final ExecutorService scanner = Executors.newSingleThreadExecutor();
     private Apps apps;
     private Catalog catalog;
+    private Pictures pictures;
     private SharedPreferences prefs;
     private float density;
 
-    private FrameLayout root;
+    private FrameLayout root, stage, overlay;
     private Scene scene;
-    private Glide.Page page;
-    private LinearLayout content;
-    private FrameLayout overlay;
-    private View pill, dockPanel, menuPanel;
-    private TextView city, place, credit, date, weather;
-    private Section dock, movies, films, online, all, system;
-    private final Map<String, Section> channelGroups = new LinkedHashMap<>();
-    private final List<Section> sections = new ArrayList<>();
+    private HomeWorld home;
+    private TunerWorld tuner;
+    private TextView corner;
+    private View menuPanel;
+    final List<World> worlds = new ArrayList<>();
+    Dock dock;
+    Live live;
+    int onStage = HOME;
+    /** Whether the remote steers the dock or the world above it. */
+    boolean inDock = true;
 
     private List<Apps.App> installed = new ArrayList<>();
     private List<File> movieFiles = new ArrayList<>();
-    private long weatherAt;
+    private long weatherAt, lastRepeat;
     private volatile boolean checking;
-    private boolean connected;
-    private boolean entered;
-    /** Whether the viewer has pressed anything since the page was built. */
-    private boolean steered;
-    private View focusBeforeMenu;
+    private boolean connected, resumed;
+    private String clockText = "";
 
-    private final Glass[] panels = new Glass[64];
-    private final Glass lens = new Glass();
+    private final Panes panes = new Panes();
+    private final Scene.Look look = new Scene.Look();
     private final int[] spot = new int[2];
+
+    private boolean ticking;
+    private long lastFrame;
+    private final Choreographer.FrameCallback frame = this::frame;
 
     private final BroadcastReceiver packages = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
-            if (i.getData() != null) ART.remove(i.getData().getSchemeSpecificPart());
+            if (i.getData() != null) pictures.forget("app:" + i.getData().getSchemeSpecificPart());
             loadApps();
         }
     };
@@ -144,22 +127,21 @@ public class HomeActivity extends Activity implements Tile.Host {
     private final BroadcastReceiver ticks = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
-            showDate();
+            showTime();
             refreshOnline();
         }
     };
     private final ConnectivityManager.NetworkCallback network = new ConnectivityManager.NetworkCallback() {
         @Override
         public void onAvailable(Network network) {
-            // After power-on the page is built long before Wi-Fi is up.
+            // After power-on the screen is built long before Wi-Fi is up.
             onMain(() -> {
                 connected = true;
                 refreshOnline();
-                for (Catalog.Item f : catalog.films) {
-                    if (ART.get(f.poster) == null) {
-                        fillFilms();
-                        break;
-                    }
+                pictures.retry();
+                if (onStage == TUNER && resumed) {
+                    live.stop();
+                    tuneIn();
                 }
             });
         }
@@ -179,8 +161,12 @@ public class HomeActivity extends Activity implements Tile.Host {
         apps = new Apps(this);
         catalog = new Catalog(this);
         prefs = getSharedPreferences("home", MODE_PRIVATE);
-        for (int i = 0; i < panels.length; i++) panels[i] = new Glass();
-        buildFrame();
+        pictures = new Pictures(this::repaint);
+        live = new Live(this, s -> {
+            tuner.signal(s);
+            wake();
+        });
+        build();
 
         IntentFilter p = new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
         p.addAction(Intent.ACTION_PACKAGE_REMOVED);
@@ -196,13 +182,13 @@ public class HomeActivity extends Activity implements Tile.Host {
         t.addAction(Intent.ACTION_TIME_CHANGED);
         t.addAction(Intent.ACTION_TIMEZONE_CHANGED);
         registerReceiver(ticks, t);
-        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network);
 
-        fillChannels();
-        fillFilms();
-        fillOnline();
+        fillCinema();
+        fillTuner();
         fillSystem();
+        fillDock();
         loadApps();
+        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network);
         if (!canReadFiles()) requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, 1);
     }
 
@@ -225,24 +211,34 @@ public class HomeActivity extends Activity implements Tile.Host {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         GuardService.allowStock = false;
         scene.onResume();
-        showDate();
+        showTime();
         refreshOnline();
+        if (onStage == TUNER) {
+            returnToChannel();
+            tuneIn();
+        }
+        wake();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        resumed = false;
+        // The TV may have a single video decoder, and the next app will want it.
+        live.stop();
         scene.onPause();
         prefs.edit().putInt("photo", scene.photoIndex()).apply();
     }
 
+    /** The Home button always leads to the same place. */
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         closeMenu();
-        focusFirst();
+        goHome();
     }
 
     @Override
@@ -251,23 +247,13 @@ public class HomeActivity extends Activity implements Tile.Host {
         unregisterReceiver(storage);
         unregisterReceiver(ticks);
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
+        Choreographer.getInstance().removeFrameCallback(frame);
+        live.stop();
+        pictures.close();
         io.shutdownNow();
         scanner.shutdownNow();
         scene.release();
         super.onDestroy();
-    }
-
-    /** A home screen has nowhere to go back to: Back closes the menu or returns to the top. */
-    @Override
-    public void onBackPressed() {
-        if (menuPanel != null) closeMenu();
-        else focusFirst();
-    }
-
-    @Override
-    public boolean dispatchKeyEvent(KeyEvent e) {
-        steered = true;
-        return super.dispatchKeyEvent(e);
     }
 
     /** Background results may arrive after the screen is gone. */
@@ -277,7 +263,304 @@ public class HomeActivity extends Activity implements Tile.Host {
         });
     }
 
-    // ---- data --------------------------------------------------------------------------------
+    // ---- layout ------------------------------------------------------------------------------
+
+    private void build() {
+        root = new FrameLayout(this);
+        scene = new Scene(this, prefs.getInt("photo", 0), p -> home.photo(p));
+        root.addView(scene, match());
+        stage = new FrameLayout(this);
+        stage.setClipChildren(false);
+        root.addView(stage, match());
+        home = new HomeWorld(this, this, step -> scene.turnPhoto(step));
+        tuner = new TunerWorld(this, this);
+        worlds.add(home);
+        worlds.add(new CinemaWorld(this, this));
+        worlds.add(tuner);
+        worlds.add(new BubbleWorld(this, this, false));
+        worlds.add(new BubbleWorld(this, this, true));
+        for (World w : worlds) stage.addView(w, match());
+        dock = new Dock(this, this);
+        stage.addView(dock, match());
+        corner = text("", 19, R.font.inter_semibold, 1);
+        corner.setFontFeatureSettings("tnum");
+        corner.setShadowLayer(px(6), 0, px(1), 0x66000000);
+        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+        cp.setMargins(0, px(20), px(48), 0);
+        stage.addView(corner, cp);
+        overlay = new FrameLayout(this);
+        overlay.setClipChildren(false);
+        root.addView(overlay, match());
+        setContentView(root);
+        root.getViewTreeObserver().addOnPreDrawListener(() -> {
+            describe();
+            return true;
+        });
+        scene.openLive(s -> live.surface(s));
+        home.show(true, 0);
+        dock.shown.target = 1;
+        showTime();
+    }
+
+    // ---- motion ------------------------------------------------------------------------------
+
+    @Override
+    public Pictures pictures() {
+        return pictures;
+    }
+
+    @Override
+    public void wake() {
+        if (ticking) return;
+        ticking = true;
+        lastFrame = 0;
+        Choreographer.getInstance().postFrameCallback(frame);
+    }
+
+    private void frame(long now) {
+        float dt = lastFrame == 0 ? 1 / 60f : Math.min(0.1f, (now - lastFrame) / 1e9f);
+        lastFrame = now;
+        boolean busy = dock.step(dt);
+        for (World w : worlds) busy |= w.step(dt);
+        corner.setAlpha(1 - Math.min(1, home.shown.value));
+        // The glass is described before a frame is drawn, so make sure that one is.
+        root.invalidate();
+        ticking = busy;
+        if (busy) Choreographer.getInstance().postFrameCallback(frame);
+    }
+
+    private void repaint() {
+        if (isDestroyed()) return;
+        worlds.get(onStage).invalidate();
+        dock.invalidate();
+        wake();
+    }
+
+    /** Tells the scene, before each frame of the interface, where its glass is and how to light it. */
+    private void describe() {
+        panes.clear();
+        float visible = stage.getAlpha();
+        if (visible > 0.01f && menuPanel == null) {
+            for (World w : worlds) if (w.getVisibility() == View.VISIBLE) w.glass(panes);
+            dock.glass(panes);
+        }
+        if (menuPanel != null) {
+            menuPanel.getLocationInWindow(spot);
+            panes.add(spot[0] + menuPanel.getWidth() / 2f, spot[1] + menuPanel.getHeight() / 2f,
+                    menuPanel.getWidth() / 2f, menuPanel.getHeight() / 2f, 30 * density, 26 * density, 0, menuPanel.getAlpha());
+            View chosen = overlay.findFocus();
+            if (chosen != null) {
+                chosen.getLocationInWindow(spot);
+                panes.focus(chosen, spot[0] + chosen.getWidth() / 2f, spot[1] + chosen.getHeight() / 2f,
+                        chosen.getWidth() / 2f, chosen.getHeight() / 2f, 20 * density, 13 * density, menuPanel.getAlpha());
+            }
+        }
+        World w = worlds.get(onStage);
+        look.depth = menuPanel != null ? 1 : w.depth();
+        look.live = onStage == TUNER && tuner.onAir() && menuPanel == null ? 1 : 0;
+        look.tint = w.tint();
+        look.tintStrength = look.tint == 0 || menuPanel != null ? 0 : 0.34f;
+        look.parallax = onStage == HOME ? 0 : (onStage - 2.5f) / 1.5f;
+        look.clockAlpha = Math.max(0, Math.min(1, home.shown.value)) * visible;
+        look.clockX = home.screenX(root.getWidth() / 2f);
+        look.clockY = home.screenY(HomeWorld.CLOCK_Y * density);
+        scene.show(panes.panes, panes.count, panes.lens, panes.lensOwner, look);
+    }
+
+    // ---- the remote --------------------------------------------------------------------------
+
+    void goTo(int world) {
+        if (world == onStage) return;
+        float side = Math.signum(world - onStage);
+        worlds.get(onStage).show(false, -side);
+        worlds.get(world).show(true, side);
+        if (onStage == TUNER) live.stop();
+        onStage = world;
+        dock.mark(world);
+        if (world == TUNER) tuneIn();
+        wake();
+    }
+
+    private void goHome() {
+        enter(false);
+        dock.chooseWorld(HOME);
+        goTo(HOME);
+    }
+
+    /** Hands the remote to the world on stage, or back to the dock. */
+    void enter(boolean world) {
+        inDock = !world;
+        dock.active.target = world ? 0 : 1;
+        for (World w : worlds) w.lit.target = world && w == worlds.get(onStage) ? 1 : 0;
+        if (!world && dock.world() != onStage) dock.chooseWorld(onStage);
+        live.sound(world && onStage == TUNER);
+        wake();
+    }
+
+    private void tuneIn() {
+        Entry e = tuner.current();
+        if (e == null || !resumed) return;
+        live.sound(!inDock);
+        live.tune(e.id.substring(3));
+    }
+
+    /** Channels may have been switched in the player meanwhile. */
+    private void returnToChannel() {
+        String last = prefs.getString(PlayerActivity.LAST_CHANNEL, null);
+        for (int i = 0; i < tuner.items.size(); i++) {
+            if (tuner.items.get(i).id.equals("tv:" + last)) tuner.index = i;
+        }
+        tuner.settle();
+    }
+
+    @Override
+    public void onChosen(World w) {
+        Entry e = w.current();
+        if (e != null) root.announceForAccessibility(e.title);
+        if (w == tuner && onStage == TUNER) tuneIn();
+    }
+
+    @Override
+    public boolean onKeyDown(int key, KeyEvent e) {
+        if (menuPanel != null) return super.onKeyDown(key, e);
+        int direction = key == KeyEvent.KEYCODE_DPAD_LEFT ? World.LEFT : key == KeyEvent.KEYCODE_DPAD_RIGHT ? World.RIGHT
+                : key == KeyEvent.KEYCODE_DPAD_UP ? World.UP : key == KeyEvent.KEYCODE_DPAD_DOWN ? World.DOWN : 0;
+        if (direction != 0) {
+            if (e.getRepeatCount() > 0) {
+                if (e.getEventTime() - lastRepeat < REPEAT_MS) return true;
+                // A held key runs along a row but does not run out of it.
+                if (direction == World.UP || inDock && direction == World.DOWN) return true;
+            }
+            lastRepeat = e.getEventTime();
+            steer(direction);
+            return true;
+        }
+        switch (key) {
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                // Opening waits for the release, because holding the key means something else.
+                e.startTracking();
+                return true;
+            case KeyEvent.KEYCODE_MENU:
+                openMenu();
+                return true;
+            case KeyEvent.KEYCODE_CHANNEL_UP:
+            case KeyEvent.KEYCODE_CHANNEL_DOWN:
+                dock.chooseWorld(TUNER);
+                goTo(TUNER);
+                enter(true);
+                tuner.move(key == KeyEvent.KEYCODE_CHANNEL_UP ? World.RIGHT : World.LEFT);
+                return true;
+            default:
+                return super.onKeyDown(key, e);
+        }
+    }
+
+    private void steer(int direction) {
+        if (inDock) {
+            if (direction == World.UP) {
+                if (dock.world() >= 0) enter(true);
+                return;
+            }
+            if (direction == World.DOWN) return;
+            dock.move(direction);
+            goTo(Math.max(HOME, dock.world()));
+            root.announceForAccessibility(dock.current().title);
+        } else if (!worlds.get(onStage).move(direction) && direction == World.DOWN) {
+            enter(false);
+        }
+    }
+
+    @Override
+    public boolean onKeyLongPress(int key, KeyEvent e) {
+        return openMenu();
+    }
+
+    @Override
+    public boolean onKeyUp(int key, KeyEvent e) {
+        boolean ok = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
+                || key == KeyEvent.KEYCODE_NUMPAD_ENTER;
+        if (!ok || menuPanel != null) return super.onKeyUp(key, e);
+        if (e.isTracking() && !e.isCanceled()) press();
+        return true;
+    }
+
+    private void press() {
+        if (inDock && dock.world() >= 0) {
+            enter(true);
+            return;
+        }
+        Entry e = inDock ? dock.current() : worlds.get(onStage).current();
+        if (e != null) e.open.run();
+    }
+
+    private boolean openMenu() {
+        Entry e = inDock ? dock.current() : worlds.get(onStage).current();
+        if (e == null || e.menu == null) return false;
+        e.menu.run();
+        return true;
+    }
+
+    /** A home screen has nowhere to go back to: Back closes the menu, then leads to the dock, then home. */
+    @Override
+    public void onBackPressed() {
+        if (menuPanel != null) closeMenu();
+        else if (!inDock) enter(false);
+        else goHome();
+    }
+
+    // ---- time, weather, channels -------------------------------------------------------------
+
+    /** Always Kant time and always Russian, whatever the TV is set to. */
+    private void showTime() {
+        Date now = new Date();
+        SimpleDateFormat f = new SimpleDateFormat("HH:mm", Locale.ROOT);
+        f.setTimeZone(ZONE);
+        String time = f.format(now);
+        if (!time.equals(clockText)) {
+            clockText = time;
+            corner.setText(time);
+            io.execute(() -> scene.setClock(new ClockFace(time, getResources().getFont(R.font.inter_display), 212 * density)));
+        }
+        SimpleDateFormat d = new SimpleDateFormat("EEEE, d MMMM", new Locale("ru"));
+        d.setTimeZone(ZONE);
+        String date = d.format(now);
+        home.date(date.substring(0, 1).toUpperCase(new Locale("ru")) + date.substring(1));
+    }
+
+    private void refreshOnline() {
+        if (!connected || isDestroyed()) return;
+        long now = System.currentTimeMillis();
+        if (Math.abs(now - weatherAt) > WEATHER_MS) {
+            weatherAt = now;
+            io.execute(() -> {
+                try {
+                    String text = Weather.now();
+                    onMain(() -> home.weather(getString(R.string.town) + "  " + text));
+                } catch (Exception e) {
+                    Log.i(TAG, "No weather: " + e);
+                    // Try again in five minutes rather than on every tick.
+                    onMain(() -> weatherAt = now - WEATHER_MS + 5 * 60_000L);
+                }
+            });
+        }
+        if (!checking && catalog.stale()) {
+            checking = true;
+            io.execute(() -> {
+                try {
+                    if (catalog.check()) onMain(this::fillTuner);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    main.postDelayed(() -> checking = false, 5 * 60_000L);
+                }
+            });
+        }
+    }
+
+    // ---- what the worlds hold ----------------------------------------------------------------
 
     private void loadApps() {
         if (isDestroyed()) return;
@@ -297,488 +580,190 @@ public class HomeActivity extends Activity implements Tile.Host {
             onMain(() -> {
                 if (list.equals(movieFiles)) return;
                 movieFiles = list;
-                List<Tile> tiles = new ArrayList<>();
-                for (File f : list) tiles.add(movieTile(f));
-                fillRow(movies, tiles);
+                fillCinema();
             });
         });
     }
 
-    private void refreshOnline() {
-        if (!connected || isDestroyed()) return;
-        long now = System.currentTimeMillis();
-        if (Math.abs(now - weatherAt) > WEATHER_MS) {
-            weatherAt = now;
-            io.execute(() -> {
+    private void fillCinema() {
+        List<Entry> list = new ArrayList<>();
+        for (File f : movieFiles) {
+            String title = Movies.title(f);
+            list.add(new Entry("file:" + f.getPath() + f.lastModified(), title, size(f), getString(R.string.movies), () -> {
+                Bitmap b = null;
                 try {
-                    String text = Weather.now();
-                    onMain(() -> showWeather(text));
-                } catch (Exception e) {
-                    Log.i(TAG, "No weather: " + e);
-                    // Try again in five minutes rather than on every tick.
-                    onMain(() -> weatherAt = now - WEATHER_MS + 5 * 60_000L);
+                    b = ThumbnailUtils.createVideoThumbnail(f, new Size(px(Art.POSTER_W * 1.6f), px(Art.POSTER_W)), null);
+                    if (b.getConfig() == Bitmap.Config.HARDWARE) b = b.copy(Bitmap.Config.ARGB_8888, false);
+                } catch (IOException e) {
+                    Log.i(TAG, "No frame from " + f + ": " + e);
                 }
-            });
+                return Art.poster(this, title, null, b, 0xFF35507A);
+            }, () -> open(PlayerActivity.film(this, Uri.fromFile(f), title), worlds.get(CINEMA).spot), null));
         }
-        if (!checking && catalog.stale()) {
-            checking = true;
-            io.execute(() -> {
-                try {
-                    if (catalog.check()) onMain(this::fillChannels);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                } finally {
-                    main.postDelayed(() -> checking = false, 5 * 60_000L);
-                }
-            });
+        for (Catalog.Item f : catalog.films) {
+            Entry e = new Entry("film:" + f.url, f.name, f.note, getString(R.string.films), () -> filmPoster(f),
+                    () -> open(PlayerActivity.film(this, Uri.parse(f.url), f.name), worlds.get(CINEMA).spot), null);
+            e.remote = f.art.isEmpty();
+            list.add(e);
         }
-    }
-
-    // ---- layout ------------------------------------------------------------------------------
-
-    private void buildFrame() {
-        root = new FrameLayout(this);
-        root.setClipChildren(false);
-        scene = new Scene(this, prefs.getInt("photo", 0), this::showPhoto);
-        root.addView(scene, match());
-
-        page = new Glide.Page(this);
-        content = column();
-        content.setPadding(0, 0, 0, px(60));
-        page.addView(content, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(page, match());
-        overlay = new FrameLayout(this);
-        overlay.setClipChildren(false);
-        root.addView(overlay, match());
-        setContentView(root);
-
-        content.addView(hero());
-        dock = section(null);
-        FrameLayout panel = new FrameLayout(this);
-        panel.setClipChildren(false);
-        panel.setClipToPadding(false);
-        panel.setPadding(px(18), px(17), px(18), px(7));
-        content.removeView(dock.box);
-        panel.addView(dock.box);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(px(SIDE - 18), 0, px(SIDE - 18), 0);
-        content.addView(panel, lp);
-        dockPanel = panel;
-        panel.setVisibility(View.GONE);
-
-        movies = section(getString(R.string.movies));
-        for (Catalog.Item i : catalog.channels) {
-            if (!channelGroups.containsKey(i.group)) channelGroups.put(i.group, section(i.group));
-        }
-        films = section(getString(R.string.films));
-        online = section(getString(R.string.online));
-        all = section(getString(R.string.apps));
-        system = section(getString(R.string.system));
-
-        // Nothing shows until the apps are known; then enter() brings it all in together.
-        for (int i = 0; i < content.getChildCount(); i++) content.getChildAt(i).setAlpha(0);
-        root.getViewTreeObserver().addOnPreDrawListener(() -> {
-            describeGlass();
-            return true;
-        });
-    }
-
-    private LinearLayout column() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        l.setClipChildren(false);
-        l.setClipToPadding(false);
-        return l;
-    }
-
-    private Section section(String title) {
-        LinearLayout box = column();
-        if (title != null) {
-            TextView heading = text(title, 18, R.font.inter_semibold, 0.96f);
-            heading.setLetterSpacing(-0.015f);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(px(SIDE), px(30), 0, px(14));
-            box.addView(heading, lp);
-        }
-        box.setVisibility(View.GONE);
-        content.addView(box);
-        Section s = new Section(box);
-        sections.add(s);
-        return s;
-    }
-
-    private View hero() {
-        FrameLayout hero = new FrameLayout(this);
-        LinearLayout p = new LinearLayout(this);
-        p.setGravity(Gravity.CENTER_VERTICAL);
-        p.setPadding(px(20), px(10), px(20), px(10));
-        LinearLayout words = column();
-        words.setGravity(Gravity.END);
-        weather = text(getString(R.string.town), 12.5f, R.font.inter_semibold, 1);
-        date = text("", 11.5f, R.font.inter_regular, 0.78f);
-        words.addView(weather, end());
-        words.addView(date, end());
-        p.addView(words);
-        TextClock clock = new TextClock(this);
-        clock.setFormat24Hour("HH:mm");
-        clock.setFormat12Hour("HH:mm");
-        // TVs sold in China keep Beijing time unless told otherwise.
-        clock.setTimeZone(ZONE.getID());
-        clock.setTextColor(Color.WHITE);
-        clock.setTypeface(getResources().getFont(R.font.inter_light));
-        clock.setFontFeatureSettings("tnum");
-        clock.setLetterSpacing(-0.03f);
-        clock.setIncludeFontPadding(false);
-        clock.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 34);
-        clock.setPadding(px(16), 0, 0, 0);
-        p.addView(clock);
-        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, px(62), Gravity.TOP | Gravity.END);
-        cp.setMargins(0, px(28), px(SIDE - 18), 0);
-        hero.addView(p, cp);
-        pill = p;
-        showDate();
-
-        LinearLayout names = column();
-        city = text("", 54, R.font.inter_display, 1);
-        city.setLetterSpacing(-0.035f);
-        city.setIncludeFontPadding(false);
-        city.setShadowLayer(px(14), 0, px(2), 0x59000000);
-        place = text("", 16, R.font.inter_regular, 0.92f);
-        place.setShadowLayer(px(6), 0, px(1), 0x73000000);
-        credit = text("", 8.5f, R.font.inter_regular, 0.55f);
-        credit.setShadowLayer(px(3), 0, px(1), 0x80000000);
-        credit.setPadding(0, px(6), 0, 0);
-        names.addView(city);
-        names.addView(place);
-        names.addView(credit);
-        FrameLayout.LayoutParams np = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
-        np.setMargins(px(SIDE), 0, px(SIDE), px(24));
-        hero.addView(names, np);
-        hero.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(338)));
-        return hero;
-    }
-
-    private static LinearLayout.LayoutParams end() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.gravity = Gravity.END;
-        return lp;
-    }
-
-    private void showPhoto(Photos.Photo p) {
-        Runnable write = () -> {
-            city.setText(p.city);
-            place.setText(p.place);
-            credit.setText(getString(R.string.photo_credit, p.credit));
+        String search = "https://www.youtube.com/results?search_query=";
+        Object[][] sites = {
+                {"Мосфильм", "https://www.youtube.com/user/mosfilm/videos", 0xFF9C2F36},
+                {"Ленфильм", search + Uri.encode("Киностудия Ленфильм официальный канал фильм полностью"), 0xFF2C5F8F},
+                {"Кыргызфильм", search + Uri.encode("Кыргызфильм кино толугу менен"), 0xFFB0762B},
+                {"TRT на русском", search + Uri.encode("TRT на русском официальный канал"), 0xFF1F7A8C},
+                {"Смотрим", "https://smotrim.ru/movies", 0xFF5B4BA8},
+                {"YouTube", "https://www.youtube.com/", 0xFFB3262B},
         };
-        if (city.length() == 0) {
-            write.run();
-            return;
+        for (Object[] s : sites) {
+            String name = (String) s[0], url = (String) s[1];
+            String note = getString(url.contains("youtube") ? R.string.free_youtube : R.string.free_site);
+            list.add(new Entry("web:" + name, name, note, getString(R.string.online),
+                    () -> Art.poster(this, name, null, null, (int) s[2]), () -> openSite(url), null));
         }
-        View names = (View) city.getParent();
-        names.animate().alpha(0).translationY(px(-10)).setDuration(700).withEndAction(() -> {
-            write.run();
-            names.setTranslationY(px(14));
-            names.animate().alpha(1).translationY(0).setDuration(1100).setInterpolator(SETTLE);
-        });
+        worlds.get(CINEMA).set(list);
+        prepare(list);
     }
 
-    /** Always Russian, like the rest of the interface, whatever language the TV is set to. */
-    private void showDate() {
-        SimpleDateFormat f = new SimpleDateFormat("EEEE, d MMMM", new Locale("ru"));
-        f.setTimeZone(ZONE);
-        date.setText(f.format(new Date()));
+    /** Draws the first pictures of a world before anybody gets there. */
+    private void prepare(List<Entry> list) {
+        for (int i = Math.min(7, list.size()) - 1; i >= 0; i--) pictures.get(list.get(i));
     }
 
-    private void showWeather(String text) {
-        weather.setText(getString(R.string.town) + "  " + text);
+    private String size(File f) {
+        return android.text.format.Formatter.formatShortFileSize(this, f.length());
     }
 
-    // ---- sections ----------------------------------------------------------------------------
-
-    private void fillRow(Section s, List<Tile> tiles) {
-        fill(s, tiles, false);
-    }
-
-    private void fill(Section s, List<Tile> tiles, boolean grid) {
-        View focused = root.findFocus();
-        boolean inside = focused instanceof Tile && s.rows.contains(focused.getParent());
-        Object tag = inside ? focused.getTag() : null;
-        int keep = s.box.getChildCount() > 0 && s.box.getChildAt(0) instanceof TextView ? 1 : 0;
-        Glide.Row old = s.box.getChildCount() > keep && s.box.getChildAt(keep) instanceof Glide.Row
-                ? (Glide.Row) s.box.getChildAt(keep) : null;
-        int scrolled = old == null ? 0 : old.getScrollX();
-        // Park the focus, or removing the focused tile would throw it to a random place.
-        if (inside) {
-            root.setFocusable(true);
-            root.requestFocus();
-        }
-        s.box.removeViews(keep, s.box.getChildCount() - keep);
-        s.rows.clear();
-        int side = s == dock ? 0 : SIDE;
-        LinearLayout row = null;
-        for (int i = 0; i < tiles.size(); i++) {
-            if (row == null || grid && i % COLUMNS == 0) {
-                row = new LinearLayout(this);
-                row.setClipChildren(false);
-                row.setClipToPadding(false);
-                row.setPadding(px(side), 0, px(side), 0);
-                s.rows.add(row);
-                LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, px(tiles.get(i).rowHeight()));
-                if (i > 0) rp.topMargin = px(12);
-                if (grid) {
-                    s.box.addView(row, rp);
-                } else {
-                    Glide.Row scroller = new Glide.Row(this);
-                    scroller.addView(row, new FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                    s.box.addView(scroller, rp);
-                    if (scrolled > 0) scroller.post(() -> scroller.glideTo(scrolled, true));
-                }
-            }
-            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
-                    px(Tile.WIDTH), ViewGroup.LayoutParams.MATCH_PARENT);
-            if (row.getChildCount() > 0) tp.leftMargin = px(GAP);
-            row.addView(tiles.get(i), tp);
-        }
-        s.box.setVisibility(tiles.isEmpty() ? View.GONE : View.VISIBLE);
-        if (s == dock) dockPanel.setVisibility(s.box.getVisibility());
-
-        if (inside) {
-            View again = s.box.findViewWithTag(tag);
-            if (again == null || !again.requestFocus()) focusFirst();
-            root.setFocusable(false);
-        } else if (s == dock && menuPanel == null && (!steered || !(root.findFocus() instanceof Tile))) {
-            focusFirst();
-        }
-        if (s == dock) enter();
-    }
-
-    /** The first appearance: blocks float up one after another. */
-    private void enter() {
-        if (entered) return;
-        entered = true;
-        for (int i = 0; i < content.getChildCount(); i++) {
-            View v = content.getChildAt(i);
-            v.setTranslationY(px(46));
-            v.animate().alpha(1).translationY(0).setStartDelay(120 + 90L * Math.min(i, 5))
-                    .setDuration(1000).setInterpolator(SETTLE);
-        }
-    }
-
-    private void focusFirst() {
-        if (!dock.rows.isEmpty() && dock.rows.get(0).getChildAt(0).requestFocus()) return;
-        for (LinearLayout row : rows()) if (row.getChildAt(0).requestFocus()) return;
-    }
-
-    private List<LinearLayout> rows() {
-        List<LinearLayout> rows = new ArrayList<>();
-        for (Section s : sections) if (s.box.getVisibility() == View.VISIBLE) rows.addAll(s.rows);
-        return rows;
-    }
-
-    // ---- focus -------------------------------------------------------------------------------
-
-    /** Left and right stay within a row; up and down land on the tile nearest to where the eye is. */
-    @Override
-    public Tile neighbour(Tile from, int direction) {
-        ViewGroup row = (ViewGroup) from.getParent();
-        if (row == null) return null;
-        if (direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT) {
-            int i = row.indexOfChild(from) + (direction == View.FOCUS_RIGHT ? 1 : -1);
-            return i < 0 || i >= row.getChildCount() ? null : (Tile) row.getChildAt(i);
-        }
-        List<LinearLayout> rows = rows();
-        int i = rows.indexOf(row) + (direction == View.FOCUS_DOWN ? 1 : -1);
-        if (i < 0 || i >= rows.size()) return null;
-        int eye = centreX(from);
-        Tile best = null;
-        LinearLayout target = rows.get(i);
-        for (int k = 0; k < target.getChildCount(); k++) {
-            Tile t = (Tile) target.getChildAt(k);
-            if (best == null || Math.abs(centreX(t) - eye) < Math.abs(centreX(best) - eye)) best = t;
-        }
-        return best;
-    }
-
-    private int centreX(View v) {
-        v.getLocationInWindow(spot);
-        return spot[0] + v.getWidth() / 2;
-    }
-
-    @Override
-    public void onFocused(Tile t) {
-        View row = (View) t.getParent();
-        if (row == null) return;
-        // The system focuses whatever appears first; the page must not run after that.
-        if (!entered || row.getWidth() == 0) return;
-        if (row.getParent() instanceof Glide.Row) {
-            Glide.Row scroller = (Glide.Row) row.getParent();
-            int centre = t.getLeft() + t.getWidth() / 2;
-            // Keep a tile and a half visible on either side before the row starts to move.
-            int margin = px(Tile.WIDTH * 1.5f + GAP + SIDE);
-            int x = scroller.getScrollX(), w = scroller.getWidth();
-            if (centre - x < margin) scroller.glideTo(centre - margin, false);
-            else if (centre - x > w - margin) scroller.glideTo(centre - w + margin, false);
-        }
-        int top = 0;
-        for (View v = row; v != content; v = (View) v.getParent()) top += v.getTop();
-        page.glideTo(dock.rows.contains(row) ? 0 : top + row.getHeight() / 2 - Math.round(root.getHeight() * 0.50f),
-                false);
-    }
-
-    // ---- glass -------------------------------------------------------------------------------
-
-    /** Tells the scene, before each frame of the interface, where its glass is now. */
-    private void describeGlass() {
-        int n = 0;
-        float shown = page.getAlpha();
-        if (shown > 0.01f) {
-            n = panel(n, pill, 31, 22, shown);
-            n = panel(n, dockPanel, 30, 26, shown);
-            for (LinearLayout row : rows()) {
-                row.getLocationInWindow(spot);
-                if (spot[1] > root.getHeight() || spot[1] + row.getHeight() < 0) continue;
-                float alpha = shown * sectionAlpha(row);
-                for (int i = 0; i < row.getChildCount() && n < panels.length - 2; i++) {
-                    Tile t = (Tile) row.getChildAt(i);
-                    if (!t.glass) continue;
-                    t.getLocationInWindow(spot);
-                    if (spot[0] > root.getWidth() || spot[0] + t.getWidth() < 0) continue;
-                    place(panels[n++], t.getWidth(), px(Tile.HEIGHT), 0, Tile.RADIUS, 13, alpha);
-                }
+    /** The original poster if it came with the app, otherwise one made from a picture of the film. */
+    private Bitmap filmPoster(Catalog.Item f) throws IOException {
+        if (!f.art.isEmpty()) {
+            try (InputStream in = getAssets().open("posters/" + f.art)) {
+                Bitmap b = BitmapFactory.decodeStream(in);
+                return f.still ? Art.poster(this, f.name, f.note, b, 0) : Art.poster(this, b);
             }
         }
-        if (menuPanel != null) n = panel(n, menuPanel, 30, 26, 1);
-
-        View focused = root.findFocus();
-        int id = 0;
-        if (focused instanceof Tile) {
-            focused.getLocationInWindow(spot);
-            place(lens, focused.getWidth(), px(Tile.HEIGHT), 9, Tile.RADIUS + 9, 13,
-                    shown * sectionAlpha((View) focused.getParent()));
-            id = System.identityHashCode(focused);
-        } else if (focused != null && menuPanel != null) {
-            focused.getLocationInWindow(spot);
-            place(lens, focused.getWidth(), focused.getHeight(), 0, 20, 13, menuPanel.getAlpha());
-            id = System.identityHashCode(focused);
-        } else {
-            lens.alpha = 0;
+        File saved = new File(getCacheDir(), "poster-" + Integer.toHexString(f.poster.hashCode()));
+        Bitmap b = saved.exists() ? BitmapFactory.decodeFile(saved.getPath()) : null;
+        if (b == null) {
+            byte[] data = Net.get(f.poster, 2_000_000, 15_000);
+            b = BitmapFactory.decodeByteArray(data, 0, data.length);
+            if (b == null) throw new IOException("Not a picture: " + f.poster);
+            Files.write(saved.toPath(), data);
         }
-        lens.glow = 1;
-        float depth = menuPanel != null ? 1 : Math.min(1, page.getScrollY() / (root.getHeight() * 0.55f));
-        float lean = id == 0 || root.getWidth() == 0 ? 0 : lens.cx / root.getWidth() * 2 - 1;
-        scene.show(panels, n, lens, id == 0 ? 1 : id, depth, Math.max(-1, Math.min(1, lean)));
+        return Art.poster(this, f.name, f.note, b, 0);
     }
 
-    private float sectionAlpha(View row) {
-        float a = 1;
-        for (View v = row; v != null && v != content; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
-            a *= v.getAlpha();
+    private void fillTuner() {
+        List<Catalog.Item> working = catalog.workingChannels();
+        List<Entry> list = new ArrayList<>();
+        for (int i = 0; i < working.size(); i++) {
+            Catalog.Item item = working.get(i);
+            int at = i;
+            list.add(new Entry("tv:" + item.url, item.name, "", item.group, null,
+                    () -> open(PlayerActivity.channels(this, working, at), null), null));
         }
-        return a;
+        boolean first = tuner.items.isEmpty();
+        tuner.set(list);
+        if (first) returnToChannel();
+        if (onStage == TUNER) tuneIn();
     }
-
-    private int panel(int n, View v, float radius, float lensWidth, float alpha) {
-        if (v.getVisibility() != View.VISIBLE || v.getWidth() == 0) return n;
-        v.getLocationInWindow(spot);
-        float a = alpha * v.getAlpha();
-        for (View p = (View) v.getParent(); p != null && p != content && p != root; p = (View) p.getParent()) a *= p.getAlpha();
-        place(panels[n], v.getWidth(), v.getHeight(), 0, radius, lensWidth, a);
-        return n + 1;
-    }
-
-    private void place(Glass g, int w, int h, float grow, float radius, float lensWidth, float alpha) {
-        g.set(spot[0] + w / 2f, spot[1] + h / 2f, w / 2f + grow * density, h / 2f + grow * density,
-                radius * density, lensWidth * density, 0, alpha);
-    }
-
-    // ---- what goes into the sections ---------------------------------------------------------
 
     private void fillApps() {
+        Set<String> hidden = apps.hidden();
+        List<String> favorites = apps.favorites(installed);
+        List<Entry> list = new ArrayList<>();
+        // Favourites take the middle of the swarm.
+        for (int pass = 0; pass < 2; pass++) {
+            for (Apps.App a : installed) {
+                if (hidden.contains(a.pkg) || favorites.contains(a.pkg) != (pass == 0)) continue;
+                list.add(appEntry(a, () -> worlds.get(APPS).spot));
+            }
+        }
+        worlds.get(APPS).set(list);
+        prepare(list);
+        fillDock();
+    }
+
+    private interface Place {
+        RectF where();
+    }
+
+    private Entry appEntry(Apps.App a, Place from) {
+        return new Entry("app:" + a.pkg, a.label, "", "",
+                () -> Art.bubble(a.info.loadIcon(getPackageManager()), px(124)),
+                () -> open(a.intent(), from.where()), () -> appMenu(a));
+    }
+
+    private void fillDock() {
         Map<String, Apps.App> byPkg = new HashMap<>();
         for (Apps.App a : installed) byPkg.put(a.pkg, a);
-        Set<String> hidden = apps.hidden();
-        List<Tile> first = new ArrayList<>();
+        List<Entry> list = new ArrayList<>();
+        // The first favourite stands right next to the way home, one press away.
         for (String pkg : apps.favorites(installed)) {
             Apps.App a = byPkg.get(pkg);
-            if (a != null) first.add(appTile(a, "dock:"));
+            if (a != null) list.add(0, appEntry(a, () -> dock.spot));
         }
-        fillRow(dock, first);
-        List<Tile> rest = new ArrayList<>();
-        for (Apps.App a : installed) if (!hidden.contains(a.pkg)) rest.add(appTile(a, "app:"));
-        fill(all, rest, true);
+        int count = list.size();
+        int[][] places = {{R.string.home, R.drawable.ic_home}, {R.string.cinema, R.drawable.ic_film},
+                {R.string.tuner, R.drawable.ic_tv}, {R.string.apps, R.drawable.ic_apps}, {R.string.system, R.drawable.ic_settings}};
+        for (int[] p : places) {
+            String name = getString(p[0]);
+            list.add(new Entry("world:" + p[1], name, "", "", () -> Art.symbol(getDrawable(p[1]), px(64)), null, null));
+        }
+        dock.set(list, count);
     }
 
-    private void fillChannels() {
-        List<Catalog.Item> working = catalog.workingChannels();
-        for (Map.Entry<String, Section> e : channelGroups.entrySet()) {
-            List<Tile> tiles = new ArrayList<>();
-            for (int i = 0; i < working.size(); i++) {
-                Catalog.Item item = working.get(i);
-                if (!item.group.equals(e.getKey())) continue;
-                int at = i;
-                Tile t = new Tile(this, item.name, true, this);
-                t.setTag("tv:" + item.url);
-                t.setTitleArt();
-                t.setOnClickListener(v -> open(PlayerActivity.channels(this, working, at), v));
-                tiles.add(t);
+    private void fillSystem() {
+        List<Entry> list = new ArrayList<>();
+        TvInputManager inputs = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
+        if (inputs != null) {
+            for (TvInputInfo i : inputs.getTvInputList()) {
+                if (i.getType() != TvInputInfo.TYPE_HDMI || !i.isPassthroughInput()) continue;
+                Intent view = new Intent(Intent.ACTION_VIEW, TvContract.buildChannelUriForPassthroughInput(i.getId()));
+                list.add(systemEntry(String.valueOf(i.loadLabel(this)), R.string.input_note, R.drawable.ic_input,
+                        "input:" + i.getId(), () -> open(view, worlds.get(SYSTEM).spot)));
             }
-            fillRow(e.getValue(), tiles);
+        }
+        list.add(systemEntry(getString(R.string.settings), R.string.settings_note, R.drawable.ic_settings, "settings",
+                () -> open(new Intent(Settings.ACTION_SETTINGS), worlds.get(SYSTEM).spot)));
+        List<ResolveInfo> homes = Apps.otherHomes(this);
+        if (!homes.isEmpty()) {
+            ResolveInfo stock = homes.get(0);
+            list.add(systemEntry(getString(R.string.stock_home), R.string.stock_note, R.drawable.ic_home, "stock", () -> {
+                GuardService.allowStock = true;
+                open(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                        .setClassName(stock.activityInfo.packageName, stock.activityInfo.name), worlds.get(SYSTEM).spot);
+            }));
+        }
+        if (!apps.hidden().isEmpty()) {
+            list.add(systemEntry(getString(R.string.show_hidden), R.string.hidden_note, R.drawable.ic_show, "hidden", () -> {
+                apps.setHidden(new HashSet<>());
+                fillApps();
+                fillSystem();
+            }));
+        }
+        worlds.get(SYSTEM).set(list);
+    }
+
+    private Entry systemEntry(String title, int note, int icon, String id, Runnable action) {
+        return new Entry("system:" + id, title, getString(note), "", () -> Art.symbol(getDrawable(icon), px(160)), action, null);
+    }
+
+    // ---- actions -----------------------------------------------------------------------------
+
+    /** @param from where on screen the new window should grow out of, or null */
+    private void open(Intent i, RectF from) {
+        try {
+            startActivity(i, from == null || from.isEmpty() ? null : ActivityOptions.makeScaleUpAnimation(root,
+                    (int) from.left, (int) from.top, (int) from.width(), (int) from.height()).toBundle());
+        } catch (RuntimeException e) {
+            GuardService.allowStock = false;
+            Toast.makeText(this, R.string.cannot_open, Toast.LENGTH_SHORT).show();
         }
     }
 
-    private void fillFilms() {
-        List<Tile> tiles = new ArrayList<>();
-        for (Catalog.Item f : catalog.films) {
-            Tile t = new Tile(this, f.name, true, this);
-            t.setTag("film:" + f.url);
-            t.setArt(getDrawable(R.drawable.ic_film), false, 0);
-            t.setOnClickListener(v -> open(PlayerActivity.film(this, Uri.parse(f.url), f.name), v));
-            art(t, f.poster, () -> {
-                File saved = new File(getCacheDir(), "poster-" + Integer.toHexString(f.poster.hashCode()));
-                Bitmap b = saved.exists() ? BitmapFactory.decodeFile(saved.getPath()) : null;
-                if (b == null) {
-                    byte[] data = Net.get(f.poster, 2_000_000, 15_000);
-                    b = BitmapFactory.decodeByteArray(data, 0, data.length);
-                    if (b == null) throw new java.io.IOException("Not a picture: " + f.poster);
-                    java.nio.file.Files.write(saved.toPath(), data);
-                }
-                return new Cached(b, true, Art.accent(b));
-            });
-            tiles.add(t);
-        }
-        fillRow(films, tiles);
-    }
-
-    private void fillOnline() {
-        List<Tile> tiles = new ArrayList<>();
-        String search = "https://www.youtube.com/results?search_query=";
-        String[][] sites = {
-                {"Мосфильм", "https://www.youtube.com/user/mosfilm/videos"},
-                {"Ленфильм", search + Uri.encode("Киностудия Ленфильм официальный канал фильм полностью")},
-                {"Кыргызфильм", search + Uri.encode("Кыргызфильм кино толугу менен")},
-                {"TRT на русском", search + Uri.encode("TRT на русском официальный канал")},
-                {"Смотрим", "https://smotrim.ru/movies"},
-                {"YouTube", "https://www.youtube.com/"},
-        };
-        for (String[] s : sites) {
-            Tile t = new Tile(this, s[0], true, this);
-            t.setTag("web:" + s[0]);
-            t.setTitleArt();
-            t.setOnClickListener(v -> openSite(s[1], v));
-            tiles.add(t);
-        }
-        fillRow(online, tiles);
-    }
-
-    private void openSite(String url, View from) {
+    private void openSite(String url) {
+        RectF from = worlds.get(CINEMA).spot;
         Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
         // A YouTube app, if there is one, is far handier with a remote than a web page.
         if (url.contains("youtube.com")) {
@@ -791,120 +776,6 @@ public class HomeActivity extends Activity implements Tile.Host {
             }
         }
         open(new Intent(this, WebActivity.class).setData(Uri.parse(url)), from);
-    }
-
-    private void fillSystem() {
-        List<Tile> tiles = new ArrayList<>();
-        TvInputManager inputs = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
-        if (inputs != null) {
-            for (TvInputInfo i : inputs.getTvInputList()) {
-                if (i.getType() != TvInputInfo.TYPE_HDMI || !i.isPassthroughInput()) continue;
-                Intent view = new Intent(Intent.ACTION_VIEW,
-                        TvContract.buildChannelUriForPassthroughInput(i.getId()));
-                tiles.add(systemTile(String.valueOf(i.loadLabel(this)), R.drawable.ic_input,
-                        "input:" + i.getId(), v -> open(view, v)));
-            }
-        }
-        tiles.add(systemTile(getString(R.string.settings), R.drawable.ic_settings, "settings",
-                v -> open(new Intent(Settings.ACTION_SETTINGS), v)));
-        tiles.add(systemTile(getString(R.string.next_photo), R.drawable.ic_photo, "photo", v -> {
-            scene.nextPhoto();
-            focusFirst();
-        }));
-        List<ResolveInfo> homes = Apps.otherHomes(this);
-        if (!homes.isEmpty()) {
-            ResolveInfo stock = homes.get(0);
-            tiles.add(systemTile(getString(R.string.stock_home), R.drawable.ic_home, "stock", v -> {
-                GuardService.allowStock = true;
-                open(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-                        .setClassName(stock.activityInfo.packageName, stock.activityInfo.name), v);
-            }));
-        }
-        if (!apps.hidden().isEmpty()) {
-            tiles.add(systemTile(getString(R.string.show_hidden), R.drawable.ic_show, "hidden", v -> {
-                apps.setHidden(new java.util.HashSet<>());
-                fillApps();
-                fillSystem();
-            }));
-        }
-        fillRow(system, tiles);
-    }
-
-    private Tile systemTile(String title, int icon, String tag, View.OnClickListener action) {
-        Tile t = new Tile(this, title, true, this);
-        t.setTag(tag);
-        t.setArt(getDrawable(icon), false, 0);
-        t.setOnClickListener(action);
-        return t;
-    }
-
-    private Tile appTile(Apps.App a, String prefix) {
-        Tile t = new Tile(this, a.label, false, this);
-        t.setTag(prefix + a.pkg);
-        t.setOnClickListener(v -> open(a.intent(), v));
-        t.setOnLongClickListener(v -> {
-            appMenu(a);
-            return true;
-        });
-        art(t, a.pkg, () -> {
-            PackageManager pm = getPackageManager();
-            Drawable banner = a.info.activityInfo.loadBanner(pm);
-            if (banner != null) {
-                Bitmap b = Art.render(banner, px(Tile.WIDTH) * 5 / 4, px(Tile.HEIGHT) * 5 / 4);
-                return new Cached(b, true, Art.accent(b));
-            }
-            int size = px(56);
-            Bitmap b = Art.render(a.info.loadIcon(pm), size, size);
-            return new Cached(b, false, Art.accent(b));
-        });
-        return t;
-    }
-
-    private Tile movieTile(File f) {
-        Tile t = new Tile(this, Movies.title(f), true, this);
-        t.setTag("file:" + f.getPath());
-        t.setArt(getDrawable(R.drawable.ic_film), false, 0);
-        t.setOnClickListener(v -> open(PlayerActivity.film(this, Uri.fromFile(f), Movies.title(f)), v));
-        art(t, f.getPath() + f.lastModified(), () -> {
-            Bitmap b = ThumbnailUtils.createVideoThumbnail(f, new Size(px(Tile.WIDTH), px(Tile.HEIGHT)), null);
-            Bitmap soft = b.getConfig() == Bitmap.Config.HARDWARE ? b.copy(Bitmap.Config.ARGB_8888, false) : b;
-            return new Cached(soft, true, Art.accent(soft));
-        });
-        return t;
-    }
-
-    private interface Loader {
-        Cached load() throws Exception;
-    }
-
-    private void art(Tile t, String key, Loader loader) {
-        Cached hit = ART.get(key);
-        if (hit != null) {
-            t.setArt(hit.bitmap, hit.fill, hit.accent);
-            return;
-        }
-        io.execute(() -> {
-            try {
-                Cached c = loader.load();
-                ART.put(key, c);
-                onMain(() -> t.setArt(c.bitmap, c.fill, c.accent));
-            } catch (Exception e) {
-                // No artwork: the tile keeps its placeholder and title.
-                Log.i(TAG, "No art for " + key + ": " + e);
-            }
-        });
-    }
-
-    // ---- actions -----------------------------------------------------------------------------
-
-    private void open(Intent i, View from) {
-        try {
-            startActivity(i, from == null ? null : ActivityOptions.makeScaleUpAnimation(
-                    from, 0, 0, from.getWidth(), px(Tile.HEIGHT)).toBundle());
-        } catch (RuntimeException e) {
-            GuardService.allowStock = false;
-            Toast.makeText(this, R.string.cannot_open, Toast.LENGTH_SHORT).show();
-        }
     }
 
     private void appMenu(Apps.App a) {
@@ -945,8 +816,8 @@ public class HomeActivity extends Activity implements Tile.Host {
 
     private void openMenu(String title, LinkedHashMap<String, Runnable> items) {
         if (menuPanel != null) return;
-        focusBeforeMenu = root.findFocus();
-        LinearLayout list = column();
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(px(12), px(20), px(12), px(12));
         TextView heading = text(title, 17, R.font.inter_semibold, 1);
         heading.setGravity(Gravity.CENTER);
@@ -968,28 +839,22 @@ public class HomeActivity extends Activity implements Tile.Host {
             list.addView(item, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(44)));
             if (first == null) first = item;
         }
-        overlay.addView(list, new FrameLayout.LayoutParams(px(320),
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        overlay.addView(list, new FrameLayout.LayoutParams(px(320), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         menuPanel = list;
         list.setAlpha(0);
         list.setScaleX(0.94f);
         list.setScaleY(0.94f);
         list.animate().alpha(1).scaleX(1).scaleY(1).setDuration(420).setInterpolator(SETTLE);
-        page.animate().alpha(0).setDuration(220);
-        page.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        stage.animate().alpha(0).setDuration(220);
         first.requestFocus();
     }
 
     private void closeMenu() {
         if (menuPanel == null) return;
         menuPanel = null;
-        page.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-        page.animate().alpha(1).setDuration(320);
-        if (focusBeforeMenu == null || !focusBeforeMenu.isAttachedToWindow() || !focusBeforeMenu.requestFocus()) {
-            focusFirst();
-        }
-        focusBeforeMenu = null;
         overlay.removeAllViews();
+        stage.animate().alpha(1).setDuration(320);
+        wake();
     }
 
     // ---- helpers -----------------------------------------------------------------------------
