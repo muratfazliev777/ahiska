@@ -1,0 +1,9 @@
+.gradle/
+build/
+local.properties
+*.keystore
+*.jks
+dist/
+backup-*/
+platform-tools/
+platform-tools.zip

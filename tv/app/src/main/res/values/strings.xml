@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aura TV</string>
+    <string name="guard_name">Aura TV: кнопка «Домой»</string>
+    <string name="guard_description">Открывает Aura TV по кнопке «Домой» вместо заводского экрана. Содержимое экрана не читает.</string>
+    <string name="favorites">Избранное</string>
+    <string name="movies">Мои фильмы</string>
+    <string name="apps">Все приложения</string>
+    <string name="system">Телевизор</string>
+    <string name="settings">Настройки</string>
+    <string name="stock_home">Заводской экран</string>
+    <string name="show_hidden">Вернуть скрытые</string>
+    <string name="open">Открыть</string>
+    <string name="add_favorite">Добавить в избранное</string>
+    <string name="remove_favorite">Убрать из избранного</string>
+    <string name="move_first">Поставить первым</string>
+    <string name="hide">Скрыть</string>
+    <string name="app_info">О приложении</string>
+    <string name="uninstall">Удалить</string>
+    <string name="cannot_open">Не удалось открыть</string>
+    <string name="cannot_play">Не удалось воспроизвести: %1$s</string>
+    <string name="hint">Удерживай ОК на плитке, чтобы открыть меню</string>
+</resources>
